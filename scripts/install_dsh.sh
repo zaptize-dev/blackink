@@ -160,9 +160,10 @@ if [[ ! -f "$AGENTS_FILE" ]]; then
 5. **Image assets:** For icons, logos, and simple graphics, prefer inline SVG. When a project needs raster photos, illustrations, or hero banners, use \`~/.local/bin/gen-image\` in the foreground (never background it with \`&\`; supports sizes like \`512x512\`, \`768x512\`, \`512x768\`, and \`transparent: true\` / \`--transparent\` for background-free \`.png\`/\`.webp\` cutouts). **CRITICAL — BATCHING RULE:** If you need **2 or more images**, NEVER call \`gen-image\` one by one; you MUST generate all of them in a single batch call via stdin (\`~/.local/bin/gen-image --batch - <<'EOF' ... EOF\` with a JSON array of \`{"prompt": "...", "out": "./<project-slug>/assets/<name>.png", "size": "512x512", "transparent": false}\`). Only use single mode (\`--prompt "..." --out ...\`) when generating exactly 1 image.
 6. **Sequential GPU execution (no parallel subagents):** The local LLM serves a single active KV cache slot. NEVER launch or run a subagent in parallel while continuing work in the main agent (alternating contexts flushes the KV cache and causes 50–70s prefill stalls). Complete multi-file projects sequentially in the main agent, or wait for a subagent to finish before issuing the next turn.
 7. **Pre-installed tools (never reinstall):** Headless browser testing is already installed at \`~/.local/bin/pw-python\` (Playwright + Chromium — NEVER run \`pip install playwright\` or \`playwright install\`). Also available: \`~/.local/bin/uv\`, \`node\`, \`npm\`, \`python3\`, \`jq\`, \`git\`, \`curl\`. Run verification scripts in the foreground and always close the browser cleanly.
+8. **Surgical file edits:** Always use \`edit\` (diff/patch) to modify existing files — NEVER rewrite entire files with \`write\` or \`Bash\` (\`cat << EOF\`, \`sed\`, Python scripts). Reserve \`write\` strictly for creating brand-new files, and \`Bash\` strictly for running commands and checks.
 EOF
   echo "Created default workspace rules -> $AGENTS_FILE."
-elif ! grep -q "pw-python" "$AGENTS_FILE" 2>/dev/null; then
+elif ! grep -q "Surgical file edits" "$AGENTS_FILE" 2>/dev/null; then
   python3 - "$AGENTS_FILE" <<'PY'
 import re, sys
 p = sys.argv[1]
@@ -187,7 +188,11 @@ rule7 = (
     "(Playwright + Chromium — NEVER run `pip install playwright` or `playwright install`). "
     "Also available: `~/.local/bin/uv`, `node`, `npm`, `python3`, `jq`, `git`, `curl`. Run verification scripts in the foreground and always close the browser cleanly.\n"
 )
-for prefix, rule in [("5. **Image assets:**", rule5), ("6. **Sequential GPU execution", rule6), ("7. **Pre-installed tools", rule7)]:
+rule8 = (
+    "8. **Surgical file edits:** Always use `edit` (diff/patch) to modify existing files — NEVER rewrite entire files with `write` or `Bash` "
+    "(`cat << EOF`, `sed`, Python scripts). Reserve `write` strictly for creating brand-new files, and `Bash` strictly for running commands and checks.\n"
+)
+for prefix, rule in [("5. **Image assets:**", rule5), ("6. **Sequential GPU execution", rule6), ("7. **Pre-installed tools", rule7), ("8. **Surgical file edits:**", rule8)]:
     pat = r"^" + re.escape(prefix) + r".*$"
     if re.search(pat, txt, flags=re.M):
         txt = re.sub(pat, rule.rstrip("\n"), txt, flags=re.M)
