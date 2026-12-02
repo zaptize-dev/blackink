@@ -148,20 +148,42 @@ def _wait_ingine_idle(port: int, timeout_sec: float = 30.0) -> None:
         time.sleep(0.25)
 
 
-def _stop_ingine_serve(pid: int, port: int, timeout_sec: float = 15.0) -> None:
+def _is_systemd_ingine_active() -> bool:
+    return subprocess.run(
+        ["systemctl", "is-active", "--quiet", "blackink-ingine.service"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
+def _stop_ingine_serve(pid: int, port: int, timeout_sec: float = 15.0) -> bool:
     _wait_ingine_idle(port)
-    os.kill(pid, signal.SIGTERM)
+    used_systemd = False
+    if _is_systemd_ingine_active():
+        res = subprocess.run(
+            ["sudo", "-n", "systemctl", "stop", "blackink-ingine.service"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if res.returncode == 0:
+            used_systemd = True
+    if not used_systemd:
+        os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         if not Path(f"/proc/{pid}").exists():
             time.sleep(0.5)
-            return
+            return used_systemd
         time.sleep(0.2)
     os.kill(pid, signal.SIGKILL)
     time.sleep(0.8)
+    return used_systemd
 
 
-def _launch_ingine_serve(argv: list[str]) -> None:
+def _launch_ingine_serve(argv: list[str], used_systemd: bool = False) -> None:
+    if used_systemd:
+        subprocess.run(["sudo", "-n", "systemctl", "start", "blackink-ingine.service"], check=True)
+        return
     log_path = Path("/tmp/ingine-serve.log")
     with log_path.open("ab") as log_fh:
         subprocess.Popen(
@@ -365,9 +387,10 @@ def generate_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
         elif backend == "sd-cli":
             saved_ingine = _find_ingine_serve() if gpu_handoff else None
             ingine_launched = False
+            used_systemd = False
             try:
                 if saved_ingine is not None:
-                    _stop_ingine_serve(saved_ingine[0], saved_ingine[2])
+                    used_systemd = _stop_ingine_serve(saved_ingine[0], saved_ingine[2])
                 for job in prepared:
                     _run_sd_cli(
                         cfg,
@@ -384,7 +407,7 @@ def generate_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
             finally:
                 if saved_ingine is not None:
                     _, argv, port = saved_ingine
-                    _launch_ingine_serve(argv)
+                    _launch_ingine_serve(argv, used_systemd=used_systemd)
                     ingine_launched = True
             # Overlap CPU background removal & compression with GPU language-service reload.
             for job in prepared:

@@ -1,33 +1,17 @@
 {
-  "name": "BlackInk - Inkling-2-Mini abliterated (16 GB Blackwell Edition)",
+  "name": "BlackInk - Inkling-2-Mini-Prime (16 GB Blackwell Edition)",
   "model": {
-    "repo_id": "satellitedown/Inkling-2-Mini-abliterated-ingine",
-    "revision": "afd44de1d9cb5da68f1c251ca4f198e0517c72e0",
-    "directory": "Inkling-2-Mini",
+    "repo_id": "nokeepai/Inkling-2-Mini-Prime",
+    "revision": "ea1732e3f75847bceefebbc850c3a4477bc6414f",
+    "directory": "Inkling-2-Mini-Prime",
     "files": {
-      "LICENSE": {
-        "size": 11357,
-        "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
-      },
-      "NOTICE": {
-        "size": 5144,
-        "sha256": "9239466ee07825a8449ad24eba94a3f1483725008770df9781ecfe5c79bb7329"
-      },
-      "README.md": {
-        "size": 7455,
-        "sha256": "afa596023818ccab9eb87dfac06410a601153f518d8d77c67b6f3f16b7cbfd2e"
-      },
-      "SHA256SUMS": {
-        "size": 3283,
-        "sha256": "1580d3006d1fe72fa95b8eba2497541ccb400bd111887f7a75b2da1c5d40abd1"
-      },
       "chat_template.jinja": {
         "size": 6868,
         "sha256": "53a9035f3255945704b5857657cfb00c1165090c0641c4f782a0cbf268cc16dc"
       },
       "config.json": {
-        "size": 2699,
-        "sha256": "8216dd43157f5474cfff88f486a1e433fef703c674f694e485a86a761c412b1e"
+        "size": 2722,
+        "sha256": "a7a349601f0984c4abf999c480ef775d8567d21f5f84b4e8a3e035b44f288dc2"
       },
       "generation_config.json": {
         "size": 98,
@@ -37,13 +21,9 @@
         "size": 67924,
         "sha256": "7c656207d3ce37879c7be209a036b0dde43bf01f78159bff06880b868ed57143"
       },
-      "inkling-2-mini-abliterated.safetensors": {
-        "size": 885848,
-        "sha256": "9467240bdbcd4737a3496bf167525989d79196dbeec582361880ad4d8cbe4d73"
-      },
       "model-00001-of-00001.safetensors": {
         "size": 19526019168,
-        "sha256": "65e60f51aa1284d4fb022584908c315270334d991828bb774af60584523539d1"
+        "sha256": "29c56deace7c5624a3ca6bacc6297dc6d198275e1f2e4096a483c6f652176023"
       },
       "model.safetensors.index.json": {
         "size": 109300,
@@ -75,7 +55,7 @@
       }
     }
   },
-  "ablation": "inkling-2-mini-abliterated.safetensors",
+  "ablation": "",
   "serving": {
     "host": "0.0.0.0",
     "port": 8090,
@@ -85,11 +65,11 @@
     "kv_fp8": false,
     "kv_q4": true,
     "spec": true,
-    "spec_threshold": 0.7,
+    "spec_threshold": 0.8,
     "temperature": 1.0,
     "top_p": 1.0,
     "top_k": 0,
-    "model_id": "inkling-2-mini-abliterated"
+    "model_id": "inkling-2-mini-prime"
   },
   "runtime": {
     "cuda": "13.4.92",
@@ -104,7 +84,7 @@
     ],
     "build_tools": [
       "cmake==4.4.4",
-      "ninja==1.13.2"
+      "ninja==13.1.2"
     ]
   }
 }

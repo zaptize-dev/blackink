@@ -29,8 +29,10 @@ function resolveTarget(url) {
 
 const server = http.createServer((req, res) => {
   const url = req.url || '/';
-  if (url === '/editor') {
-    res.writeHead(307, { Location: '/editor/' });
+  if (url === '/editor' || url.startsWith('/editor?') || url.startsWith('/editor/')) {
+    const hostOnly = String(req.headers.host || `${LISTEN_HOST}`).split(':')[0];
+    const rest = url.slice('/editor'.length).replace(/^\/+/, '');
+    res.writeHead(307, { Location: `http://${hostOnly}:${DSH_PORT}/${rest}` });
     res.end();
     return;
   }

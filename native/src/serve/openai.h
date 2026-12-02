@@ -35,7 +35,7 @@ struct ChatRequest {
   std::vector<std::string> stop;
   bool stream = false;
   bool include_usage = false;
-  std::string reasoning_effort = "medium (0.7)";
+  std::string reasoning_effort = "0.3";
   std::string reasoning_source = "default";
   std::vector<model::ImageSpan> images;
 };

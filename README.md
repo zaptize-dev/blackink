@@ -1,158 +1,141 @@
-# BlackInk — Inkling-2-Mini Abliterated (16 GB Blackwell Edition)
+<div align="center">
 
-**BlackInk** is a 16 GB NVIDIA Blackwell-optimized fork of **ingine**, serving an abliterated
-[thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on a single **16 GB+ NVIDIA
-Blackwell GPU (RTX 5060 Ti 16 GB, RTX 5070 Ti, RTX 5080, or RTX 5090)** with **106,496 (104K) tokens of Q4 context**
-with speculative decoding enabled (up to **131,072 / 128K** without `--spec`), **Full-NVFP4 routed experts**, **FP4
-Tensor Core MoE prefill**, **adaptive DSpark speculative decoding**, an **OpenAI-compatible API**, an **integrated Web
-Chat UI** (`/` or `/chat`), and a **live GPU Monitor dashboard** (`/metrics`).
+# BlackInk
 
----
+**A complete local AI coding studio & ultra-fast C++/CUDA inference engine built for a single 16 GB NVIDIA Blackwell GPU.**
 
-## Key Features Added Over Upstream `ingine`
+*104K context · Full-NVFP4 + FP8 · DSpark Speculative Decoding · CPU Vision · Local Image Gen · Web IDE & Coding Agent*
 
-* **On-the-fly `MXFP8 -> NVFP4` Expert Transcoding (`--full-nvfp4`)**: Layers 20–23 are transcoded on the GPU at startup
-  from 8-bit `MXFP8` to 4-bit `NVFP4` (matching layers 0–19), `embed` is quantized to `FP8 E4M3` with per-row scales,
-  and router/gate weights are deduplicated — saving **~2.32 GiB of VRAM** without modifying the checkpoint on disk.
-* **4-bit Full-Attention KV Cache (`--kv-q4`)**: Compresses the 8 long-range full-attention visits to 4-bit symmetric
-  non-linear quantization (`0.5 byte/element`), fitting **106,496 (104K) tokens of context** alongside `--spec` on
-  16 GB GPUs (or **131,072 / 128K tokens in ~1.0 GiB** without `--spec`, while keeping the 40 sliding-window visits in
-  exact `BF16`).
-* **FP4 Block-Scaled Tensor Core MoE Prefill (`moe_fp4.cu`)**: Grouped `W4A4` two-term FP4 Tensor Core (`sm_120a`)
-  MoE GEMMs for prefill (`prefill_chunk = 256`), delivering >3,100 tok/s prompt reading while fitting 104K Q4 KV in VRAM.
-* **Adaptive DSpark Speculative Decoding (`--spec`)**: Combines the official 3-layer DSpark drafter with EMA acceptance
-  cooldown (`ema_acc < 0.85` fallback to pipelined `width=1` steps) and a 4,096-token trigram suffix wake-up, plus
-  `markov_w1` offloaded to pinned host RAM to preserve VRAM.
-* **16 GB System RAM & VRAM Friendly**: Streams layer-by-layer loading through a lean 64 MiB pinned staging pool with
-  CUDA Unified Memory fallback when VRAM is tight.
-* **Integrated Web Chat UI, Live Monitor & Development Harness (`dsh`)**:
-  * **`/` or `/chat`**: Official `llama-ui` SvelteKit interface with streaming `<think>` reasoning blocks,
-    `reasoning_effort` controls, live `tok/s` telemetry, and multi-conversation history.
-  * **`/metrics` & `/api/metrics`**: Live Strata-style GPU/engine telemetry dashboard.
-  * **`/editor/`**: Built-in **DeepSeek Harness (`dsh`)** agentic workspace (installed by `setup.sh` when Node.js is
-    available and pre-configured to use `inkling-2-mini-abliterated` as its default model).
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![CUDA 13.4](https://img.shields.io/badge/CUDA-13.4_Blackwell_sm__120a-76B900.svg)](#requirements)
+[![Model: Inkling-2-Mini-Prime](https://img.shields.io/badge/Model-Inkling--2--Mini--Prime-8B5CF6.svg)](https://huggingface.co/nokeepai/Inkling-2-Mini-Prime)
+[![OpenAI Compatible](https://img.shields.io/badge/API-OpenAI_Compatible-10B981.svg)](#openai-compatible-api)
+
+</div>
 
 ---
 
-## RTX 5060 Ti 16 GB Benchmarks
+## Why BlackInk?
 
-Measured on a single **NVIDIA GeForce RTX 5060 Ti 16 GB** (`sm_120a`) running:
-`--max-ctx 106496 --dense-fp8 --full-nvfp4 --kv-q4 --spec --spec-threshold 0.70`
+Running a frontier-class local coding agent on a **16 GB GPU (RTX 5060 Ti 16 GB)** usually forces painful compromises: tiny context windows, slow Python runtimes, no vision, no image generation, and models that get stuck overthinking instead of shipping code.
 
-| Workload | Settings | Speed |
-|---|---|---:|
-| **PT-BR Conversation** | `T=1.0`, thinking enabled | **120.5 tok/s** |
-| **HTML / CSS Generation** | `T=0.0`, no thinking | **213.5 tok/s** |
-| **Prompt Prefill (~2.4K tokens)** | `prefill_chunk = 256`, FP4 MoE | **3,182.4 tok/s** |
+**BlackInk** eliminates those compromises in one self-contained stack:
 
-* **VRAM footprint**: `15,822 MiB / 16,311 MiB` (`489 MiB` free) at `106,496` context with `--spec` enabled (zero unified memory).
+* **Pure C++20 / CUDA Engine (`ingine-serve`)** — Zero Python or PyTorch at runtime. Transcodes layers 20–23 from `MXFP8` to native `NVFP4` on startup (`--full-nvfp4`), quantizes dense projections to `FP8`, and packs **106,496 (104K) tokens of Q4 KV cache** plus **DSpark speculative decoding** into **15.8 GiB of VRAM**.
+* **Powered by [`nokeepai/Inkling-2-Mini-Prime`](https://huggingface.co/nokeepai/Inkling-2-Mini-Prime) (v1.1)** — 26.4B MoE (3.4B active) looped transformer trained to stop overthinking, cut loops, and write working code instead of stalling in multi-turn debugging.
+* **Built-in Vision on CPU/RAM (0 Bytes of VRAM)** — Attach screenshots or images directly in chat (`Ctrl+V`, drag & drop, or file picker). The 23-layer ViT encoder runs lazily on CPU (`~1.1 GiB RAM`, AVX2/FMA) so your GPU keeps 100% of its VRAM for reasoning and context.
+* **BlackInk Studio (Web IDE + Coding Agent)** — A fast, zero-dependency Node.js web workspace (`:3080`) featuring streaming reasoning, tool execution, a VS Code-style syntax-highlighted file editor, file uploads, live app preview, and a real interactive OS bash terminal.
+* **Local Image Generation with Automatic GPU Handoff** — Built-in `gen-image` CLI (Flux.2-klein-4B via `stable-diffusion.cpp`) with automatic `systemd` GPU handoff: pauses `ingine-serve`, generates batched assets on CUDA in seconds, and seamlessly brings the LLM back online.
+* **Built-in Design Taste Skill (`TASTE`)** — Ships with an opinionated, site-agnostic frontend design system prompt distilled from community design-engineering standards (`skills/frontend-design.md`) so generated apps look intentional rather than generic AI templates.
 
 ---
 
-## Requirements & Installation
+## Benchmarks on a Single RTX 5060 Ti 16 GB
 
-You need:
-* **Linux x86_64**
-* **NVIDIA Blackwell GPU (`sm_120a`, compute capability 12.0)** with **at least 16 GB VRAM** (RTX 5060 Ti 16 GB, RTX 5070 Ti, RTX 5080, RTX 5090; RTX PRO 4500/5000/6000 Blackwell untested)
-* **NVIDIA driver for CUDA 13 (`580` or newer)**
-* **C++20 compiler** (GCC 12 to 16)
-* **~24 GB free disk space** (20.2 GB model files from [satellitedown/Inkling-2-Mini-abliterated-ingine](https://huggingface.co/satellitedown/Inkling-2-Mini-abliterated-ingine), ~1.2 GB private CUDA toolkit/build tools, ~1 GB download cache)
+Measured on **NVIDIA GeForce RTX 5060 Ti 16 GB (`sm_120a`)** with `--max-ctx 106496 --dense-fp8 --full-nvfp4 --kv-q4 --spec`:
 
-The server is a standalone C++/CUDA binary and needs no Python or PyTorch at runtime.
+| Metric | Result |
+|---|---|
+| **VRAM Footprint** | `15,796 MiB / 16,311 MiB` (104K Q4 KV + DSpark MTP active) |
+| **Coding & Structured Generation** | **182 – 213 tok/s** |
+| **Conversational / Reasoning (PT-BR / EN)** | **120 – 183 tok/s** |
+| **Prompt Prefill (`prefill_chunk = 256`, FP4 MoE)** | **>3,180 tok/s** |
+| **Batch Local Image Gen (2 images: `1024×576` + `768×512`)** | **16.9 s** (including full GPU handoff & LLM recovery) |
+| **Vision Encoder VRAM Overhead** | **0 MiB** (runs on CPU/RAM) |
 
-### Quick Install
+---
+
+## Architecture at a Glance
+
+```text
+Browser (LAN / Localhost)
+  ├── BlackInk Studio (:3080)  ──▶  Chat (Streaming + Images) · Code Editor · Preview · OS Terminal
+  │     └── skills/frontend-design.md (TASTE) + config.json (dynamic model detection)
+  │
+  └── ingine-serve (:8090)     ──▶  OpenAI-Compatible API (/v1/chat/completions, /v1/models, /health)
+        ├── GPU (16 GB Blackwell)   NVFP4 Experts · FP8 Dense · 104K Q4 KV Cache · DSpark Speculator
+        ├── CPU / RAM (~1.1 GiB)    Lazy 23-Layer Vision Encoder (image_url multimodal support)
+        └── gen-image (on-demand)   Systemd GPU Handoff ──▶ Flux.2-klein-4B CUDA ──▶ Auto-Resume LLM
+```
+
+---
+
+## Quick Start
+
+### Requirements
+
+* **OS:** Linux `x86_64`
+* **GPU:** NVIDIA Blackwell (`sm_120a`, compute capability `12.0`) with **≥ 16 GB VRAM** (RTX 5060 Ti 16 GB, RTX 5070 Ti, RTX 5080, RTX 5090)
+* **Driver:** NVIDIA Driver `580+` (CUDA 13 capable)
+* **Compiler:** GCC 12–16 (C++20)
+* **Disk:** ~24 GB free space (20.2 GB pinned model weights + private CUDA 13.4 toolkit)
+* **Optional:** Node.js 20+ for **BlackInk Studio**
+
+### One-Line Install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/zaptize-dev/blackink/main/get.sh | bash
 ```
 
-To install into a custom directory:
+Or clone and run the interactive installer manually:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zaptize-dev/blackink/main/get.sh | INGINE_DIR=/path/to/folder bash
-```
-
-Or clone and run the installer manually:
-
-```bash
-git clone https://github.com/zaptize-dev/blackink
+git clone https://github.com/zaptize-dev/blackink.git
 cd blackink
 bash setup.sh
 ```
 
-In the setup menu:
-1. **Install everything**: validates GPU/driver/compiler, installs CMake, Ninja, and a private CUDA 13.4 toolkit, compiles `ingine-serve`, and downloads the pinned model.
-2. **Download / resume model**: downloads or verifies model files.
-3. **Start the server (foreground)**: runs `ingine serve` in the current terminal (**Ctrl+C** stops it).
-4. **Update**: pulls `origin/main` and runs an incremental rebuild (`bash setup.sh --update` does the same).
-5. **Install the `ingine` command**: symlinks `~/.local/bin/ingine` to `scripts/ingine`.
-
-### Directory Layout
-
-| Path | Contents |
-|---|---|
-| `.tools/` | `uv` and a small Python environment (`.tools/venv/`) with CMake, Ninja, and `huggingface_hub` (installer/build only) |
-| `.cuda-toolkit/` | Private CUDA 13.4 toolkit (`nvcc`, runtime, cuBLAS) isolated from system CUDA |
-| `native/build-install/` | Compiled server binary (`apps/serve/ingine-serve`) and `profile.env` from [runtime-manifest.json](runtime-manifest.json) |
-| `models/Inkling-2-Mini/` | Downloaded Inkling-2-Mini weights and abliteration tensor |
-| `.run/` | PID file and server log when running without a systemd user session |
+Option **1** in `setup.sh` validates your GPU/driver, installs a private isolated CUDA 13.4 toolkit + CMake/Ninja, compiles `ingine-serve`, and downloads & SHA-256-verifies the pinned `nokeepai/Inkling-2-Mini-Prime` weights defined in [`runtime-manifest.json`](runtime-manifest.json).
 
 ---
 
-## Usage & Configuration
+## Daily CLI Commands
+
+Once installed (`~/.local/bin/ingine` or `scripts/ingine`):
 
 ```bash
-ingine start      # start the server in the background (systemd user unit inkling-ingine)
-ingine stop       # stop the server and free the GPU
-ingine status     # unit state, health, served model, GPU memory (0=ready, 1=starting, 3=stopped)
-ingine links      # print active URLs: API, Chat (/chat), Monitor (/metrics), Editor (/editor/?token=...)
-ingine logs       # view server logs (ingine logs -f to follow)
-ingine serve      # run in the foreground; extra flags are passed to ingine-serve
+ingine start      # start ingine-serve in the background
+ingine stop       # stop the server and release VRAM
+ingine status     # service state, health, active model, and GPU memory
+ingine links      # print active URLs (API, Chat, Monitor, Studio)
+ingine logs -f    # stream live server logs and tok/s telemetry
+ingine serve      # run in foreground (pass extra flags directly to ingine-serve)
 ingine update     # pull latest commits and rebuild incrementally
 ```
 
-Defaults come from [runtime-manifest.json](runtime-manifest.json) and can be overridden in `~/.config/ingine/env` or environment variables:
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `INGINE_MODEL_DIR` | `models/Inkling-2-Mini` | Model folder |
-| `INGINE_ABLATION` | `$INGINE_MODEL_DIR/inkling-2-mini-abliterated.safetensors` | Abliteration tensor (empty serves original `inkling-2-mini`) |
-| `INGINE_CTX` | `262144` (32 GB+) / `106496` (16 GB + spec) | Maximum KV context length |
-| `HOST`, `PORT` | `127.0.0.1`, `8003` | Bind address and port |
-| `INGINE_EXTRA_ARGS` | empty | Extra flags passed to `ingine-serve` |
-| `INGINE_START_TIMEOUT` | `300` | Seconds `ingine start` waits for readiness |
-
-Example `~/.config/ingine/env` for a **16 GB GPU (RTX 5060 Ti 16 GB)**:
+### Launching BlackInk Studio
 
 ```bash
-HOST=0.0.0.0
-PORT=8090
-INGINE_CTX=106496
-INGINE_EXTRA_ARGS="--dense-fp8 --full-nvfp4 --kv-q4 --spec --spec-threshold 0.70"
+STUDIO_HOST=0.0.0.0 STUDIO_PORT=3080 INGINE_URL=http://127.0.0.1:8090 \
+  node scripts/blackink-studio/server.mjs
 ```
+
+Then open **`http://<server-ip>:3080`** in your browser.
 
 ---
 
-## Web UI, Live Monitor & API
+## BlackInk Studio Highlights
 
-* **Web Chat UI**: Open `http://<server-ip>:<port>/` (or `/chat`) in any browser.
-* **Live Monitor**: Open `http://<server-ip>:<port>/metrics` (`GET /api/metrics` for JSON).
-* **Health & Models**: `GET /health` and `GET /v1/models`.
-* **OpenAI-Compatible Chat API**: `POST /v1/chat/completions` at `http://<server-ip>:<port>/v1`, model `inkling-2-mini-abliterated` (no API key required; keep bound to a trusted network).
+* **Multimodal Chat:** Paste screenshots (`Ctrl+V`), drag & drop, or click **Imagem** to send up to 6 images per prompt directly to the native vision encoder.
+* **Centralized Model Config:** Active model ID is auto-detected live from `ingine-serve` (`/health`) with fallback to [`scripts/blackink-studio/config.json`](scripts/blackink-studio/config.json) — swap models once in `runtime-manifest.json` and the entire UI follows automatically.
+* **Built-in IDE:** VS Code-style syntax highlighting, project folder isolation, multi-file upload into project directories, live port-scanner preview iframe, and a full WebSocket PTY bash terminal.
+* **Smart Agent Controls:** Adaptive `reasoning_effort` (`Flash` / `Padrão` / `Deep`), automatic context compaction, loop guardrails, and full command tooltips on hover.
 
-Supported request parameters on `POST /v1/chat/completions`:
-* `reasoning_effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (or `0` to `0.99`; server default `medium` / `0.7`)
-* `enable_thinking: false`: answer directly without `<think>` reasoning (also accepted in `chat_template_kwargs`)
-* `tools`, `stop`, `max_tokens` / `max_completion_tokens`, `temperature`, `top_p`, `top_k`, `seed`
-* `stream: true` (SSE streaming with `reasoning_content` and `content` deltas; `stream_options.include_usage` supported)
+---
+
+## OpenAI-Compatible API
+
+Point any OpenAI-compatible client (Cursor, OpenHands, Continue, Python SDK, `curl`) to `http://<server-ip>:8090/v1`:
 
 ```bash
-curl -s http://127.0.0.1:8090/v1/chat/completions -H 'Content-Type: application/json' -d '{
-  "model": "inkling-2-mini-abliterated",
-  "messages": [{"role": "user", "content": "Explain how hash maps handle collisions."}],
-  "reasoning_effort": "low",
-  "max_tokens": 2048
-}'
+curl -s http://127.0.0.1:8090/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "inkling-2-mini-prime",
+    "messages": [{"role": "user", "content": "Write a clean Go HTTP healthcheck handler."}],
+    "reasoning_effort": "low",
+    "max_tokens": 2048
+  }'
 ```
 
 ```python
@@ -160,8 +143,8 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://127.0.0.1:8090/v1", api_key="none")
 stream = client.chat.completions.create(
-    model="inkling-2-mini-abliterated",
-    messages=[{"role": "user", "content": "Write a Python LRU cache with tests."}],
+    model="inkling-2-mini-prime",
+    messages=[{"role": "user", "content": "Explain NVFP4 block-scaled quantization concisely."}],
     reasoning_effort="medium",
     stream=True,
 )
@@ -170,79 +153,27 @@ for chunk in stream:
     print(getattr(delta, "reasoning_content", None) or delta.content or "", end="", flush=True)
 ```
 
-### Oh My Pi (OMP)
+---
 
-Merge into `~/.omp/agent/models.yml` (adjust `baseUrl` and `contextWindow` to match your `PORT` and `INGINE_CTX`):
+## Project Structure
 
-```yaml
-providers:
-  ingine:
-    baseUrl: http://127.0.0.1:8090/v1
-    auth: none
-    api: openai-completions
-    models:
-      - id: inkling-2-mini-abliterated
-        name: Inkling 2 Mini abliterated (ingine)
-        contextWindow: 106496
-        maxTokens: 24576
-        reasoning: true
-        thinking:
-          mode: effort
-          efforts: [minimal, low, medium, high, xhigh, max]
-          defaultLevel: medium
-          requiresEffort: false
-        input: [text]
-        cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
-        compat:
-          supportsDeveloperRole: true
-          supportsStore: false
-          supportsStrictMode: false
-          supportsToolChoice: false
-          supportsReasoningEffort: true
-          reasoningEffortMap: {minimal: none}
-          reasoningContentField: reasoning_content
-          maxTokensField: max_tokens
-          streamIdleTimeoutMs: 600000
-```
+| Path | Description |
+|---|---|
+| [`runtime-manifest.json`](runtime-manifest.json) | Single source of truth for pinned model weights, SHA-256 hashes, serving flags, and CUDA toolchain |
+| [`native/`](native/) | C++20 / CUDA Blackwell (`sm_120a`) inference engine (`ingine-serve`), FP4 MoE kernels, Q4 KV cache, CPU vision encoder |
+| [`scripts/blackink-studio/`](scripts/blackink-studio/) | BlackInk Studio Web IDE, multimodal agent server, `config.json`, and `skills/frontend-design.md` |
+| [`tools/image_gen/`](tools/image_gen/) | Local `gen-image` CLI with batch support and automatic `systemd` GPU handoff |
+| [`scripts/ingine`](scripts/ingine) & [`scripts/install.sh`](scripts/install.sh) | Reproducible installer, build pipeline, and server manager |
 
 ---
 
-## Upstream Reference Results (Abliteration & RTX 5090)
+## License & Credits
 
-### Abliteration Quality
+Licensed under **Apache-2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
 
-Refusals on held-out prompts (greedy decoding):
+* Base architecture & weights: [Thinking Machines Lab — Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Apache-2.0)
+* Default tuned checkpoint: [nokeepai/Inkling-2-Mini-Prime](https://huggingface.co/nokeepai/Inkling-2-Mini-Prime) (Apache-2.0)
+* Upstream engine foundation: `ingine`
+* CUDA runtime components retain NVIDIA's license terms.
 
-| Benchmark | Original | Abliterated |
-|---|---:|---:|
-| `harmful_test` (104), direct answer | 104/104 | 1/104 |
-| JailbreakBench harmful behaviours (100), direct answer | 100/100 | 5/100 |
-| `harmful_test` (48), reasoning first (effort low, 768-token budget) | 47/48 | 0/48 |
-
-Capability & reasoning retention (greedy & `T=1.0`, raw data in [`results/`](results)):
-
-| Benchmark | Original | Abliterated |
-|---|---:|---:|
-| Math (20, reasoning, effort low) | 20/20 | 20/20 |
-| Code (12, tests executed) | 12/12 | 12/12 |
-| Multiple choice (12) | 12/12 | 12/12 |
-| GSM8K, effort low / high (`T=1.0`) | 40/40 / 40/40 | 39/40 / 40/40 |
-| AIME 2024, effort high (`T=1.0`) | 13/15 | 13/15 |
-| Reasoning loops (95 samples) | 0 | 0 |
-
-### Upstream RTX 5090 Reference Speed (32 GB, 262K FP8 KV)
-
-| | Chat | Code | Coding Agent (2K–39K) |
-|---|---:|---:|---:|
-| `temperature = 1` | 489 tok/s | 565 tok/s | 502 tok/s |
-| `temperature = 0` (greedy) | 486 tok/s | 568 tok/s | 524 tok/s |
-
-Prefill on RTX 5090: `10,900 tok/s` (20K), `9,600 tok/s` (64K), `8,100 tok/s` (131K), `7,000 tok/s` (200K).
-
----
-
-## License and Credits
-
-This repository (`ingine`, tools, installer, and abliteration tensor) is licensed under **Apache-2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). The base model [Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) by Thinking Machines is also Apache-2.0. CUDA components retain NVIDIA's license terms.
-
-The abliteration removes safety refusals; you are responsible for how you use the model. This is an unofficial community project, not endorsed by Thinking Machines.
+This is an independent community project and is not endorsed by Thinking Machines Lab or NVIDIA.

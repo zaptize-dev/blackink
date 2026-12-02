@@ -152,7 +152,9 @@ next_steps() {
     port="$(grep -E '^profile_port=' "$ROOT/native/build-install/profile.env" | head -n1 | cut -d= -f2- | tr -d "'\"")"
     port="${port:-8090}"
   fi
-  if [[ -r "$ROOT/.run/dsh.log" ]]; then
+  if [[ -f "$ROOT/scripts/blackink-studio/server.mjs" ]]; then
+    editor_url="http://${lan_ip}:${DSH_PORT:-3080}/"
+  elif [[ -r "$ROOT/.run/dsh.log" ]]; then
     local tok
     tok="$(grep -o 'token=[^[:space:]]*' "$ROOT/.run/dsh.log" | tail -n1 || true)"
     [[ -n "$tok" ]] && editor_url="http://${lan_ip}:${port}/editor/?${tok}"
@@ -172,7 +174,9 @@ next_steps() {
 install_everything() {
   ensure_system_tools || return 1
   run_step bash "$ROOT/scripts/install.sh" || return 1
-  run_step bash "$ROOT/scripts/install_dsh.sh" || return 1
+  if [[ ! -f "$ROOT/scripts/blackink-studio/server.mjs" ]]; then
+    run_step bash "$ROOT/scripts/install_dsh.sh" || return 1
+  fi
   run_step bash "$ROOT/scripts/install_image_gen.sh" || return 1
   printf '\nInstallation complete. '
   next_steps
@@ -239,7 +243,9 @@ update_installer() {
 finish_update() {
   ensure_system_tools || return 1
   run_step bash "$ROOT/scripts/install.sh" --update-from "${INGINE_UPDATE_FROM:-}" || return 1
-  run_step bash "$ROOT/scripts/install_dsh.sh" || return 1
+  if [[ ! -f "$ROOT/scripts/blackink-studio/server.mjs" ]]; then
+    run_step bash "$ROOT/scripts/install_dsh.sh" || return 1
+  fi
   run_step bash "$ROOT/scripts/install_image_gen.sh" || return 1
   printf '\nUpdate complete. Restart a running server so it uses the update: ingine stop && ingine start\n'
   if [[ "$show_menu" == 1 ]]; then

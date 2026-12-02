@@ -198,7 +198,7 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
   }
   bool reasoning_from_default = false;
   if (effort.is_null() && enable_thinking.get<bool>()) {
-    effort = Json("medium");
+    effort = Json("0.3");
     reasoning_from_default = true;
   }
 

@@ -103,16 +103,19 @@ PORT="${PORT:-$profile_port}"
 INGINE_CTX="${INGINE_CTX:-$profile_max_ctx}"
 INGINE_MODEL_DIR="$(absolute "${INGINE_MODEL_DIR:-models/$profile_directory}")"
 if [[ -v INGINE_ABLATION ]]; then
-  INGINE_ABLATION="$(absolute "$INGINE_ABLATION")"  # set but empty: original model
-else
+  INGINE_ABLATION="$(absolute "$INGINE_ABLATION")"  # set but empty: no ablation
+elif [[ -n "$profile_ablation" ]]; then
   INGINE_ABLATION="$INGINE_MODEL_DIR/$profile_ablation"
+else
+  INGINE_ABLATION=""
 fi
 INGINE_EXTRA_ARGS="${INGINE_EXTRA_ARGS-}"
 INGINE_START_TIMEOUT="${INGINE_START_TIMEOUT:-300}"
 DSH_BIN="$ROOT/.dsh-app/node_modules/.bin/dsh"
+STUDIO_BIN="$ROOT/scripts/blackink-studio/server.mjs"
 PROXY_BIN="$ROOT/scripts/blackink-proxy.mjs"
 if [[ -z "${INGINE_DSH:-}" ]]; then
-  if [[ -x "$DSH_BIN" && -f "$PROXY_BIN" ]] && command -v node >/dev/null 2>&1; then
+  if [[ ( -f "$STUDIO_BIN" || -x "$DSH_BIN" ) && -f "$PROXY_BIN" ]] && command -v node >/dev/null 2>&1; then
     INGINE_DSH=1
   else
     INGINE_DSH=0
@@ -155,17 +158,24 @@ start_dsh_stack() {
   local dsh_pid="" proxy_pid=""
   if [[ -r "$RUN/dsh.pid" ]]; then dsh_pid="$(<"$RUN/dsh.pid")"; fi
   if [[ -z "$dsh_pid" ]] || ! kill -0 "$dsh_pid" 2>/dev/null; then
-    local -a trust=(--trusted-host "${PUBLIC_HOST}:${PORT}" --trusted-host "${PUBLIC_HOST}"
-                    --trusted-host "${LAN_IP}:${PORT}" --trusted-host "${LAN_IP}"
-                    --trusted-host "127.0.0.1:${PORT}" --trusted-host "127.0.0.1"
-                    --trusted-host "localhost:${PORT}" --trusted-host "localhost")
-    local ip
-    for ip in $(hostname -I 2>/dev/null || true); do
-      trust+=(--trusted-host "${ip}:${PORT}" --trusted-host "${ip}")
-    done
-    (cd "$DSH_WORKSPACE" && nohup setsid env BLACKINK_API_KEY=none "$DSH_BIN" --profile web --no-open \
-      --host "$LAN_IP" --port "$DSH_PORT" --public-url "${PUBLIC_BASE}/editor/" "${trust[@]}" \
-      > "$RUN/dsh.log" 2>&1 < /dev/null 9>&- & echo "$!" > "$RUN/dsh.pid")
+    if [[ -f "$STUDIO_BIN" && "${INGINE_EDITOR:-studio}" != "dsh" ]]; then
+      nohup setsid env STUDIO_HOST="0.0.0.0" STUDIO_PORT="$DSH_PORT" \
+        STUDIO_WORKSPACE="$DSH_WORKSPACE" INGINE_URL="http://127.0.0.1:${INGINE_INTERNAL_PORT}" \
+        node "$STUDIO_BIN" > "$RUN/dsh.log" 2>&1 < /dev/null 9>&- &
+      say "$!" > "$RUN/dsh.pid"
+    else
+      local -a trust=(--trusted-host "${PUBLIC_HOST}:${PORT}" --trusted-host "${PUBLIC_HOST}"
+                      --trusted-host "${LAN_IP}:${PORT}" --trusted-host "${LAN_IP}"
+                      --trusted-host "127.0.0.1:${PORT}" --trusted-host "127.0.0.1"
+                      --trusted-host "localhost:${PORT}" --trusted-host "localhost")
+      local ip
+      for ip in $(hostname -I 2>/dev/null || true); do
+        trust+=(--trusted-host "${ip}:${PORT}" --trusted-host "${ip}")
+      done
+      (cd "$DSH_WORKSPACE" && nohup setsid env BLACKINK_API_KEY=none "$DSH_BIN" --profile web --no-open \
+        --host "$LAN_IP" --port "$DSH_PORT" --public-url "${PUBLIC_BASE}/editor/" "${trust[@]}" \
+        > "$RUN/dsh.log" 2>&1 < /dev/null 9>&- & echo "$!" > "$RUN/dsh.pid")
+    fi
   fi
   if [[ -r "$RUN/proxy.pid" ]]; then proxy_pid="$(<"$RUN/proxy.pid")"; fi
   if [[ -z "$proxy_pid" ]] || ! kill -0 "$proxy_pid" 2>/dev/null; then
@@ -193,6 +203,10 @@ stop_dsh_stack() {
 }
 
 dsh_editor_url() {
+  if [[ -f "$STUDIO_BIN" && "${INGINE_EDITOR:-studio}" != "dsh" ]]; then
+    say "http://${PUBLIC_HOST}:${DSH_PORT}/"
+    return 0
+  fi
   local tok="" f=""
   for f in "$RUN/dsh.log" "/tmp/dsh-web.log"; do
     if [[ -r "$f" ]]; then
@@ -273,7 +287,8 @@ cmd_serve() {
   fi
   local args=(--engine --model-dir "$INGINE_MODEL_DIR" --host "$bind_host" --port "$bind_port" --max-ctx "$INGINE_CTX"
               "${profile_flags[@]}")
-  if [[ -n "$INGINE_ABLATION" ]]; then args+=(--ablation "$INGINE_ABLATION" --model-id "$profile_model_id"); fi
+  if [[ -n "$INGINE_ABLATION" ]]; then args+=(--ablation "$INGINE_ABLATION"); fi
+  if [[ -n "$profile_model_id" ]]; then args+=(--model-id "$profile_model_id"); fi
   local extra=()
   read -r -a extra <<< "$INGINE_EXTRA_ARGS"
   cd "$ROOT"
@@ -459,6 +474,82 @@ cmd_update() {
   exec bash "$ROOT/setup.sh" --update "$@"
 }
 
+cmd_enable_boot() {
+  local node_bin svc_user svc_home svc_workspace run_sudo=()
+  node_bin="$(command -v node || true)"
+  [[ -n "$node_bin" ]] || die "node is required for blackink-studio."
+  [[ -f "$STUDIO_BIN" ]] || die "Missing $STUDIO_BIN."
+  svc_user="${SUDO_USER:-$(id -un)}"
+  svc_home="$(getent passwd "$svc_user" | cut -d: -f6 || echo "/home/$svc_user")"
+  svc_workspace="${STUDIO_WORKSPACE:-$svc_home/workspace}"
+  if [[ "$EUID" -ne 0 ]]; then run_sudo=(sudo); fi
+
+  local tmp_ingine tmp_studio
+  tmp_ingine="$(mktemp)"
+  tmp_studio="$(mktemp)"
+
+  cat > "$tmp_ingine" <<EOF
+[Unit]
+Description=BlackInk Ingine Inference Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$svc_user
+WorkingDirectory=$ROOT
+Environment=HOME=$svc_home
+Environment=INGINE_DSH=0
+Environment=INGINE_CTX=$INGINE_CTX
+ExecStart=$ROOT/scripts/ingine serve
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  cat > "$tmp_studio" <<EOF
+[Unit]
+Description=BlackInk Studio Web IDE & Agent
+After=network-online.target blackink-ingine.service
+Wants=blackink-ingine.service
+
+[Service]
+Type=simple
+User=$svc_user
+WorkingDirectory=$ROOT
+Environment=HOME=$svc_home
+Environment=STUDIO_HOST=0.0.0.0
+Environment=STUDIO_PORT=$DSH_PORT
+Environment=STUDIO_WORKSPACE=$svc_workspace
+Environment=STUDIO_CONTEXT=$INGINE_CTX
+Environment=INGINE_URL=http://127.0.0.1:$PORT
+ExecStart=$node_bin $STUDIO_BIN
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  "${run_sudo[@]}" install -m 644 "$tmp_ingine" /etc/systemd/system/blackink-ingine.service
+  "${run_sudo[@]}" install -m 644 "$tmp_studio" /etc/systemd/system/blackink-studio.service
+  rm -f "$tmp_ingine" "$tmp_studio"
+  "${run_sudo[@]}" systemctl daemon-reload
+  "${run_sudo[@]}" systemctl enable --now blackink-ingine.service blackink-studio.service
+  say "Boot services enabled and started: blackink-ingine.service, blackink-studio.service"
+}
+
+cmd_disable_boot() {
+  local run_sudo=()
+  if [[ "$EUID" -ne 0 ]]; then run_sudo=(sudo); fi
+  "${run_sudo[@]}" systemctl disable --now blackink-ingine.service blackink-studio.service || true
+  "${run_sudo[@]}" rm -f /etc/systemd/system/blackink-ingine.service /etc/systemd/system/blackink-studio.service
+  "${run_sudo[@]}" systemctl daemon-reload
+  say "Boot services removed."
+}
+
 command="${1:-help}"
 if (( $# )); then shift; fi
 case "$command" in
@@ -469,6 +560,8 @@ case "$command" in
   links) cmd_links ;;
   logs) cmd_logs "$@" ;;
   update) cmd_update "$@" ;;
+  enable-boot) cmd_enable_boot ;;
+  disable-boot) cmd_disable_boot ;;
   help|-h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

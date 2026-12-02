@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BlackInk Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button class="icon-btn" id="toggleSidebarBtn" title="Alternar barra lateral">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>
+      </button>
+      <div class="brand">
+        <span class="dot" id="healthDot" title="Status do ingine-serve"></span>
+        <span class="brand-name">BlackInk</span>
+        <span class="model-tag" id="modelBadge">carregando...</span>
+      </div>
+      <div class="divider-v"></div>
+      <div class="project-picker">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"/></svg>
+        <select id="projectSelect"></select>
+        <button class="icon-btn" id="newProjectBtn" title="Nova pasta de projeto">+</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="segmented" title="Nível de raciocínio (reasoning_effort)">
+        <button class="seg-btn" data-effort="0.0">Flash</button>
+        <button class="seg-btn active" data-effort="0.3">Padrão</button>
+        <button class="seg-btn" data-effort="medium">Deep</button>
+      </div>
+
+      <div class="telemetry-strip">
+        <span class="tele-item accent" id="tpsPill" title="Tokens por segundo">0.0 tps</span>
+        <span class="tele-sep">·</span>
+        <span class="tele-item" id="ttftPill" title="Tempo até o primeiro token">TTFT —</span>
+        <span class="tele-sep">·</span>
+        <span class="tele-item" id="taskTimePill" title="Duração da atividade">⏱ —</span>
+        <span class="tele-sep">·</span>
+        <span class="tele-item ctx-wrap" id="ctxPill" title="Uso da janela de contexto">
+          <span id="ctxText">0 / 106k</span>
+          <span class="ctx-bar"><span class="ctx-fill" id="ctxFill"></span></span>
+        </span>
+      </div>
+
+      <button class="btn-subtle" id="compactBtn" title="Compactar contexto agora">Compactar</button>
+    </div>
+  </header>
+
+  <main class="workspace" id="workspace">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="panel-header">
+        <span>Sessões</span>
+        <button class="icon-btn" id="newSessionBtn" title="Nova sessão">+</button>
+      </div>
+      <div class="sessions-list" id="sessionsList"></div>
+
+      <div class="panel-header border-top">
+        <span>Explorador</span>
+        <div class="panel-actions">
+          <button class="icon-btn" id="uploadFilesBtn" title="Enviar arquivos para o projeto">↑</button>
+          <button class="icon-btn" id="refreshTreeBtn" title="Atualizar arquivos">↻</button>
+        </div>
+        <input type="file" id="fileUploadInput" multiple class="hidden" />
+      </div>
+      <div class="file-tree" id="fileTree"></div>
+    </aside>
+
+    <!-- Center Chat -->
+    <section class="chat-pane">
+      <div class="chat-messages" id="chatMessages">
+        <div class="empty-state" id="emptyState">
+          <div class="empty-logo">✦</div>
+          <h2>BlackInk Studio</h2>
+          <p>Motor local em streaming direto · <code class="model-name-label">carregando...</code></p>
+          <div class="quick-prompts">
+            <button class="chip" data-prompt="Crie um site moderno de sorveteria em HTML/CSS/JS puro e suba um servidor HTTP local na porta 4125 com 0.0.0.0.">Site sorveteria + Preview</button>
+            <button class="chip" data-prompt="Crie um clone 3D simples estilo Minecraft em um único arquivo HTML com Three.js e suba na porta 4126.">Clone Minecraft 3D</button>
+            <button class="chip" data-prompt="Liste os arquivos do projeto atual e explique a estrutura.">Explorar projeto</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer-wrap">
+        <form class="composer" id="composerForm">
+          <div class="composer-attachments hidden" id="composerAttachments"></div>
+          <textarea id="promptInput" rows="2" placeholder="Peça para criar, editar, depurar ou cole uma imagem (Ctrl+V)... (Enter envia · Shift+Enter quebra linha)"></textarea>
+          <div class="composer-footer">
+            <div class="composer-left">
+              <button type="button" class="btn-attach" id="attachImageBtn" title="Anexar imagem (PNG, JPG, WebP, GIF)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span>Imagem</span>
+              </button>
+              <input type="file" id="chatImageInput" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" />
+              <span class="status-text" id="statusText">Pronto</span>
+            </div>
+            <div class="btn-group">
+              <button type="button" class="btn-stop hidden" id="stopBtn">■ Parar</button>
+              <button type="submit" class="btn-send" id="sendBtn" title="Enviar (Enter)">↑ Enviar</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <div class="resizer" id="resizer" title="Arraste para redimensionar"></div>
+
+    <!-- Right IDE Pane -->
+    <section class="right-pane" id="rightPane">
+      <div class="tabs-bar">
+        <button class="tab-btn active" data-tab="editor">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          Editor
+        </button>
+        <button class="tab-btn" data-tab="preview">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          Preview
+        </button>
+        <button class="tab-btn" data-tab="terminal">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          Terminal
+        </button>
+        <div class="tab-spacer"></div>
+        <span class="file-label" id="activeFileLabel">Nenhum arquivo</span>
+        <button class="btn-save hidden" id="saveFileBtn">Salvar</button>
+      </div>
+
+      <div class="tab-panel active" id="tab-editor">
+        <div class="editor-wrap" id="editorWrap">
+          <pre class="line-numbers" id="lineNumbers">1</pre>
+          <div class="editor-stage">
+            <pre class="code-highlight" id="codeHighlight" aria-hidden="true"></pre>
+            <textarea id="codeEditor" spellcheck="false" wrap="off" placeholder="Selecione um arquivo no explorador à esquerda ou peça para o agente criar código..."></textarea>
+          </div>
+        </div>
+        <div class="image-viewer hidden" id="imageViewer">
+          <div class="image-meta">
+            <span id="imageMetaText">—</span>
+            <a class="btn-subtle" id="imageOpenRaw" href="#" target="_blank" rel="noopener">↗ Abrir original</a>
+          </div>
+          <div class="image-stage">
+            <img id="imagePreviewEl" alt="Preview" />
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel" id="tab-preview">
+        <div class="preview-toolbar">
+          <select id="portsSelect" title="Portas locais detectadas"></select>
+          <input type="text" id="previewPathInput" value="/" placeholder="/caminho" />
+          <button class="btn-subtle" id="previewLoadBtn">Abrir</button>
+          <button class="btn-stop-sm hidden" id="stopPortBtn" title="Encerrar servidor desta porta">■ Parar</button>
+          <button class="icon-btn" id="previewScanBtn" title="Detectar portas">↻</button>
+          <a class="btn-subtle" id="previewExternalLink" href="#" target="_blank" rel="noopener">↗</a>
+        </div>
+        <iframe id="previewFrame" class="preview-frame" title="Live Preview"></iframe>
+      </div>
+
+      <div class="tab-panel" id="tab-terminal">
+        <div class="term-toolbar">
+          <span class="term-status" id="termStatus">Shell bash do SO</span>
+          <button type="button" class="btn-subtle" id="termRestartBtn" title="Reiniciar shell no projeto atual">↻ Reiniciar shell</button>
+        </div>
+        <div class="term-screen" id="termScreen" tabindex="0" title="Clique e digite comandos diretamente no bash do servidor"></div>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal-backdrop hidden" id="uiModalBackdrop">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-title" id="uiModalTitle">Confirmação</div>
+      <div class="modal-msg" id="uiModalMsg"></div>
+      <input type="text" class="modal-input hidden" id="uiModalInput" autocomplete="off" />
+      <div class="modal-actions">
+        <button type="button" class="btn-subtle" id="uiModalCancel">Cancelar</button>
+        <button type="button" class="btn-send" id="uiModalConfirm">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
