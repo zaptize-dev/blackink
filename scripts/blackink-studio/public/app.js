@@ -1,7 +1,7 @@
 const state = {
   project: '.',
   sessionId: null,
-  effort: '0.3',
+  effort: 'medium',
   running: false,
   contextLimit: 106496,
   activeFile: null,

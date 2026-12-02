@@ -1,4 +1,5 @@
 {
   "model": "inkling-2-mini-prime",
-  "context": 106496
+  "context": 106496,
+  "reasoning_effort": "medium"
 }

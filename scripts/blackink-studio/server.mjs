@@ -56,6 +56,7 @@ function getActiveModel() {
   return process.env.STUDIO_MODEL || detectedModelName || CONFIG_MODEL;
 }
 const MODEL_CONTEXT = Number(process.env.STUDIO_CONTEXT || STUDIO_CONFIG.context || 106496);
+const DEFAULT_EFFORT = String(process.env.STUDIO_EFFORT || STUDIO_CONFIG.reasoning_effort || 'medium');
 const SESSIONS_DIR = path.join(WORKSPACE_ROOT, '.blackink-sessions');
 
 await fsp.mkdir(WORKSPACE_ROOT, { recursive: true });
@@ -833,7 +834,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { error: 'Prompt or image required' });
       }
       const effectivePrompt = userPrompt || 'Analise a(s) imagem(ns) anexada(s).';
-      const reasoningEffort = String(body.reasoning_effort ?? '0.3');
+      const reasoningEffort = String(body.reasoning_effort ?? DEFAULT_EFFORT);
       if (body.project) session.project = body.project;
 
       let autoCreatedProject = null;
@@ -912,8 +913,7 @@ const server = http.createServer(async (req, res) => {
           stepCount = step + 1;
           sendSse(res, 'turn_start', { step });
 
-          // Adaptive reasoning effort: full effort on step 0 or when recovering from a loop, fast 0.1 otherwise
-          const stepEffort = (step === 0 || forceFullEffort || reasoningEffort === '0.0') ? reasoningEffort : '0.1';
+          const stepEffort = reasoningEffort;
           forceFullEffort = false;
 
           const turn = await streamModelTurn({
