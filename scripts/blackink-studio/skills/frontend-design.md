@@ -6,7 +6,14 @@
 - **Lucide Icons (REQUIRED):** ALWAYS load Lucide (`<script src="https://unpkg.com/lucide@latest"></script>` + `lucide.createIcons()`, or `lucide-react`/`lucide-vue-next` in frameworks) for UI icons. Reserve hand-authored inline `<svg>` for brand marks and custom illustrations.
 - **Google Fonts (REQUIRED):** ALWAYS load intentional display + body Google Fonts (`display=swap`).
 - **Animated 2D Vector Characters & Mascots (STRICTLY full-body characters & brand mascots ONLY):** Use `~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/hero.svg` (foreground; generates a **full-body head-to-toe** character or mascot on transparent background with semantic `<g id="...">` groups) ONLY for full-body human characters or brand mascots (Duolingo / Storyset / Notion style) with 2–3 small floating domain symbols. Choose bright, high-contrast colors on the character/mascot so it pops clearly on dark or light themes. **NEVER** use `gen_svg_animated` for photos, standalone abstract objects, software UI mockups, ERP/phone/WhatsApp screens, dashboards, charts, or flowcharts — build product UI previews and flows as real interactive **HTML + Tailwind + Lucide** components.
-  - **60/120fps GPU Layer Rule & Dual Motion Modes:** Split animated `<g id="...">` groups into stacked independent `<svg class="svg-layer">` elements sharing the exact same `viewBox` (`position: absolute; inset: 0; will-change: transform, opacity; backface-visibility: hidden;`) and animate ONLY GPU properties (`translate3d`, `scale3d`, `rotate`, `opacity`). Support BOTH motion preferences: under `prefers-reduced-motion: no-preference`, run the full lively choreography; under `prefers-reduced-motion: reduce`, NEVER freeze the character completely (`animation: none` / `if (reduced) return`) — instead run a calm, gentle version (periodic eye blink, soft opacity/halo pulse, and minimal ≤2px breathing without big bounces or rotations).
+  - **60/120fps GPU Layer Rule & Dual Motion Modes (CRITICAL — NEVER USE `animation: none` ON MASCOTS):** Split animated `<g id="...">` groups into stacked independent `<svg class="svg-layer">` elements sharing the exact same `viewBox` (`position: absolute; inset: 0; will-change: transform, opacity; backface-visibility: hidden;`) and animate ONLY GPU properties (`translate3d`, `scale3d`, `rotate`, `opacity`). Support BOTH motion preferences — **STRICTLY FORBIDDEN** to write `animation: none` (or `if (reduced) return`) on any character/mascot selector inside `@media (prefers-reduced-motion: reduce)` because users with OS reduced-motion enabled will see a completely frozen mascot! Instead, ALWAYS use this exact pattern:
+    ```css
+    @media (prefers-reduced-motion: reduce) {
+      /* NEVER set animation: none on mascot/character! Slow down to calm gentle motion instead: */
+      .mascot-wrap *, #mascot * { animation-duration: 6s !important; }
+      #mascot .float-sym { animation: floatyCalm 5.5s ease-in-out infinite; }
+    }
+    ```
   - **STRICT GROUNDED RULE (NEVER levitate/float the character or mascot):** NEVER apply vertical `translateY` / bobbing / floating animation to the whole character or mascot wrapper (they must NEVER look like a ghost levitating off the ground!). The character/mascot's feet, base, and ground shadow MUST remain 100% planted in place on the floor at all times. ONLY the small surrounding domain symbols/icons float in the air (`translate3d(0, -10px, 0)`, staggered delays).
   - **Grounded Character Choreography:** feet, legs, and ground shadow stay completely fixed on the floor; animate only upper-body parts anchored at their natural joints — subtle chest breathing (`scale3d(1, 1.012, 1)` pivoted at the waist/hips, `3.2s`), gentle head tilt (`rotate(±2deg)` pivoted at the neck, `3.6s`), natural periodic eye blink (`scale3d(1, 0.08, 1)` every `~3.8s`), optional subtle arm/hand wave (`rotate(±5deg)` pivoted at shoulder/elbow), and staggered floating on the 2–3 surrounding symbols.
   - **Grounded Mascot Choreography (animals, friendly bots, stylized brand creatures):** keep the mascot's feet/base firmly planted on the ground shadow (never floating up and down); bring it to life via anchored micro-motion — soft breathing (`scale3d(1.015, 0.988, 1)` → `scale3d(0.99, 1.015, 1)` with `transform-origin: bottom center`, `2.8s`), periodic eye blink, subtle head tilt (`rotate(±2.5deg)`), ear/wing/tail/antenna wiggle (`rotate(±7deg)` pivoted at its base), staggered floating on surrounding symbols, and a playful grounded tilt/wiggle on `:hover`.
@@ -122,7 +129,7 @@ Keep this step concise in your reasoning (do not output a long essay before codi
   ease-in exiting, spring for direct manipulation. Stagger lists 20–50ms.
 - `transform`/`opacity` only; never layout properties per frame; never block input.
 - One signature moment per page; the rest stays quiet.
-- `prefers-reduced-motion`: for page scroll/layout transitions, use ≤ 150ms fades; for featured 2D SVG characters/mascots, downgrade to calm minimal motion (gentle eye blink + subtle breathing/opacity) instead of freezing completely.
+- `prefers-reduced-motion`: for page scroll/layout transitions, use ≤ 150ms fades; for featured 2D SVG characters/mascots, **NEVER** put `animation: none` in `@media (prefers-reduced-motion: reduce)` — keep gentle calm motion running (`animation-duration: 6s`, soft breathing/blink) so the character stays alive even when OS reduced-motion is on.
 
 ## 8 · Critique gate — internal 1–5 audit; fix anything below 4 before shipping
 1. BELONGING: text blurred, can a designer guess the domain in 3 seconds?
@@ -149,8 +156,6 @@ If your first idea is the industry default, it is not an idea. Generate two more
 - When the design calls for photography or custom artwork (never empty placeholder
   boxes), generate assets via `~/.local/bin/gen-image` in foreground (`--batch`
   for 2+ images, sizes as multiples of 32 like `1024x576`, `768x512`, `512x512`).
-- All states live; keyboard and reduced-motion respected. Verify JS syntax
-  (`node --check`) and visually inspect desktop (`1440x900`) and mobile (`390x844`)
-  with `~/.local/bin/pw-python` when serving a preview.
+- All states live; keyboard accessible; when a page has an animated SVG mascot/character, verify it has NO `animation: none` inside `@media (prefers-reduced-motion: reduce)`. Verify JS syntax (`node --check`) and visually inspect desktop (`1440x900`) and mobile (`390x844`) with `~/.local/bin/pw-python` when serving a preview.
 - Under constraints, cut in this order: decoration → richness → scope.
   Never cut: legibility, hierarchy, states, the craft floor.
