@@ -4,10 +4,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV_DIR="${INGINE_IMAGE_VENV:-$ROOT/.tools/image-gen-venv}"
 SD_DIR="${INGINE_SD_CPP_DIR:-$ROOT/.tools/stable-diffusion.cpp}"
-MODEL_DIR="${INGINE_IMAGE_MODEL_DIR:-$ROOT/models/image}/flux2"
-DIFFUSION_FILE="$MODEL_DIR/flux-2-klein-4b-Q4_0.gguf"
-LLM_FILE="$MODEL_DIR/Qwen3-4B-Q4_K_M.gguf"
-VAE_FILE="$MODEL_DIR/flux2-vae.safetensors"
+MODEL_DIR="${INGINE_IMAGE_MODEL_DIR:-$ROOT/models/image}/qwen-image-2.1-turbo"
+DIFFUSION_FILE="$MODEL_DIR/qwen-image-2.1-turbo-Q4_K_M.gguf"
+LLM_FILE="$MODEL_DIR/Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"
+VAE_FILE="$MODEL_DIR/qwen_image_2.1_vae_bf16.safetensors"
 CUDA_ROOT="${CUDAToolkit_ROOT:-$ROOT/.cuda-toolkit/nvidia/cu13}"
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ingine"
 CFG_FILE="$CFG_DIR/image-gen.json"
@@ -73,9 +73,9 @@ from huggingface_hub import hf_hub_download
 
 d = sys.argv[1]
 files = [
-    ("leejet/FLUX.2-klein-4B-GGUF", "flux-2-klein-4b-Q4_0.gguf", "flux-2-klein-4b-Q4_0.gguf"),
-    ("Qwen/Qwen3-4B-GGUF", "Qwen3-4B-Q4_K_M.gguf", "Qwen3-4B-Q4_K_M.gguf"),
-    ("Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors", "flux2-vae.safetensors"),
+    ("abenzerps/Qwen-Image-2.1-Turbo-Quantized", "qwen-image-2.1-turbo-Q4_K_M.gguf", "qwen-image-2.1-turbo-Q4_K_M.gguf"),
+    ("unsloth/Qwen3-VL-8B-Instruct-GGUF", "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf", "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"),
+    ("unsloth/Qwen-Image-2.1-FP8", "vae/qwen_image_2.1_vae_bf16.safetensors", "qwen_image_2.1_vae_bf16.safetensors"),
 ]
 for repo, src, dst in files:
     out = os.path.join(d, dst)
@@ -83,14 +83,13 @@ for repo, src, dst in files:
         p = hf_hub_download(repo, src)
         shutil.copy2(p, out)
 PY
-  rm -rf "${HF_HOME:-$HOME/.cache/huggingface}/hub/models--leejet--FLUX.2-klein-4B-GGUF" \
-         "${HF_HOME:-$HOME/.cache/huggingface}/hub/models--Qwen--Qwen3-4B-GGUF" \
-         "${HF_HOME:-$HOME/.cache/huggingface}/hub/models--Comfy-Org--flux2-dev"
+  rm -rf "${HF_HOME:-$HOME/.cache/huggingface}/hub/models--abenzerps--Qwen-Image-2.1-Turbo-Quantized" \
+         "${HF_HOME:-$HOME/.cache/huggingface}/hub/models--unsloth--Qwen3-VL-8B-Instruct-GGUF" \
+         "${HF_HOME:-$HOME/.cache/huggingface}/hub/models--unsloth--Qwen-Image-2.1-FP8"
 fi
 
 mkdir -p "$CFG_DIR"
-if [[ ! -f "$CFG_FILE" ]]; then
-  cat > "$CFG_FILE" <<EOF
+cat > "$CFG_FILE" <<EOF
 {
   "backend": "sd-cli",
   "gpu_handoff": ${GPU_HANDOFF},
@@ -102,14 +101,13 @@ if [[ ! -f "$CFG_FILE" ]]; then
   "vae_path": "$VAE_FILE",
   "sampler": "euler",
   "threads": 8,
-  "default_size": "512x512",
-  "default_steps": 4,
+  "default_size": "1024x1024",
+  "default_steps": 8,
   "default_guidance": 1.0,
-  "extra_args": ["--flash-attn", "off,diffusion=on"]
+  "extra_args": ["--diffusion-fa"]
 }
 EOF
-  echo "Wrote default config -> $CFG_FILE"
-fi
+echo "Wrote config -> $CFG_FILE"
 
 WRAPPER_LOCAL="$HOME/.local/bin/gen-image"
 SERVER_LOCAL="$HOME/.local/bin/gen-image-server"

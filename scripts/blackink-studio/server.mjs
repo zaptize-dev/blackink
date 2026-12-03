@@ -259,11 +259,16 @@ function runShell(command, cwd, timeoutMs = 30000) {
       child.stderr.destroy();
       resolve({ exitCode: code ?? -1, timedOut, stdout, stderr });
     };
+    const isMediaGen = /\b(gen_svg_animated|gen-image)\b/.test(command);
+    const effectiveTimeout = Math.min(
+      Math.max(timeoutMs || (isMediaGen ? 300000 : 30000), isMediaGen ? 300000 : 1000),
+      300000,
+    );
     const timer = setTimeout(() => {
       timedOut = true;
       try { process.kill(-child.pid, 'SIGTERM'); } catch { }
       finish(-1);
-    }, Math.min(Math.max(timeoutMs || 30000, 1000), 120000));
+    }, effectiveTimeout);
     child.on('exit', (code) => {
       setTimeout(() => finish(code), 60);
     });
@@ -470,7 +475,7 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta }) {
   });
 
   let resp;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 15; attempt++) {
     try {
       resp = await fetch(`${INGINE_URL}/v1/chat/completions`, {
         method: 'POST',
@@ -480,7 +485,7 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta }) {
       });
       break;
     } catch (err) {
-      if (turnCtrl.signal.aborted || attempt === 5) throw err;
+      if (turnCtrl.signal.aborted || attempt === 14) throw err;
       await new Promise((r) => setTimeout(r, 2000));
     }
   }

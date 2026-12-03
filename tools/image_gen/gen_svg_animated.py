@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate flat vector illustrations with Flux and convert them to semantic SVGs via baidu/Unlimited-SVG."""
+"""Generate flat vector illustrations with Qwen-Image-2.1-Turbo and convert them to semantic SVGs via baidu/Unlimited-SVG."""
 
 from __future__ import annotations
 
@@ -213,7 +213,7 @@ def _strip_background_box(svg_text: str) -> str:
     return ElementTree.tostring(root, encoding="unicode")
 
 
-def _run_flux_sd_cli(cfg: dict[str, Any], prompt: str, width: int, height: int, steps: int, seed: int | None, out_path: Path) -> None:
+def _run_image_sd_cli(cfg: dict[str, Any], prompt: str, width: int, height: int, steps: int, seed: int | None, out_path: Path) -> None:
     sd_bin = str(cfg.get("sd_cli_cuda_bin") or cfg.get("sd_cli_bin") or "sd-cli")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -254,7 +254,7 @@ def _run_flux_sd_cli(cfg: dict[str, Any], prompt: str, width: int, height: int, 
         env["LD_LIBRARY_PATH"] = f"{ld_extra}:{cur_ld}" if cur_ld else str(ld_extra)
     proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if proc.returncode != 0 or not out_path.is_file():
-        raise RuntimeError(f"Flux image generation failed (exit {proc.returncode})")
+        raise RuntimeError(f"Image generation failed (exit {proc.returncode})")
 
 
 def _flatten_alpha(image):
@@ -269,72 +269,47 @@ def _flatten_alpha(image):
 
 
 def _run_unlimited_svg(model_dir: Path, input_image: Path, max_new_tokens: int) -> str:
-    import torch
     from PIL import Image, ImageOps
-    from safetensors import safe_open
-    from safetensors.torch import load_file
-    from transformers import AutoModel, AutoTokenizer
+    from vllm import LLM, SamplingParams
 
     if not model_dir.is_dir():
         raise RuntimeError(f"Unlimited-SVG model not found at {model_dir}. Run scripts/install-svg-gen.sh first.")
 
-    tokenizer = AutoTokenizer.from_pretrained(str(model_dir), trust_remote_code=True)
-    options: dict[str, Any] = {"low_cpu_mem_usage": True}
-    weights = list(model_dir.glob("model*.safetensors"))
-    if len(weights) == 1:
-        with safe_open(weights[0], framework="pt", device="cpu") as shard:
-            if shard.metadata() is None:
-                options = {"low_cpu_mem_usage": False, "state_dict": load_file(weights[0])}
-
-    model = (
-        AutoModel.from_pretrained(
-            str(model_dir),
-            trust_remote_code=True,
-            use_safetensors=True,
-            torch_dtype=torch.bfloat16,
-            attn_implementation="eager",
-            **options,
+    with Image.open(input_image) as image:
+        padded = ImageOps.pad(
+            _flatten_alpha(ImageOps.exif_transpose(image)),
+            (2048, 2048),
+            method=Image.Resampling.BICUBIC,
+            color=(127, 127, 127),
         )
-        .eval()
-        .cuda()
+
+    llm = LLM(
+        model=str(model_dir),
+        trust_remote_code=True,
+        moe_backend="triton",
+        enable_prefix_caching=False,
+        mm_processor_cache_gb=0,
+        limit_mm_per_prompt={"image": 1},
+        max_model_len=max(16384, max_new_tokens + 2048),
+        max_num_seqs=1,
+        gpu_memory_utilization=0.80,
+        compilation_config={
+            "cudagraph_mode": "FULL_DECODE_ONLY",
+            "cudagraph_capture_sizes": [1, 2, 4, 8],
+        },
     )
-    try:
-        original_generate = model.generate
-
-        def generate(*args, **kwargs):
-            kwargs.pop("temperature", None)
-            kwargs.update(
-                max_new_tokens=max_new_tokens,
-                no_repeat_ngram_size=0,
-                do_sample=False,
-                repetition_penalty=1,
-            )
-            return original_generate(*args, **kwargs)
-
-        model.generate = generate
-        with TemporaryDirectory() as tmpdir:
-            prepared = Path(tmpdir) / "input.png"
-            with Image.open(input_image) as image:
-                ImageOps.pad(
-                    _flatten_alpha(ImageOps.exif_transpose(image)),
-                    (2048, 2048),
-                    method=Image.Resampling.BICUBIC,
-                    color=(127, 127, 127),
-                ).save(prepared)
-            with torch.inference_mode():
-                raw = model.infer(
-                    tokenizer,
-                    prompt="<image> SVG:",
-                    image_file=str(prepared),
-                    output_path=tmpdir,
-                    base_size=2048,
-                    image_size=2048,
-                    crop_mode=False,
-                    eval_mode=True,
-                )
-    finally:
-        del model
-        torch.cuda.empty_cache()
+    sampling = SamplingParams(
+        temperature=0.0,
+        top_p=1.0,
+        max_tokens=max_new_tokens,
+        repetition_penalty=1.0,
+    )
+    outputs = llm.generate(
+        [{"prompt": "<image> SVG:", "multi_modal_data": {"image": padded}}],
+        sampling_params=sampling,
+        use_tqdm=False,
+    )
+    raw = outputs[0].outputs[0].text if outputs and outputs[0].outputs else ""
 
     match = re.search(r"<svg\b.*?</svg>", raw or "", re.DOTALL)
     if match is None:
@@ -345,7 +320,7 @@ def _run_unlimited_svg(model_dir: Path, input_image: Path, max_new_tokens: int) 
 
 
 def _run_unlimited_svg_subprocess(model_dir: Path, input_image: Path, out_svg: Path, max_new_tokens: int) -> str:
-    """Run Unlimited-SVG in an isolated child process so the OS releases 100% of CUDA VRAM on exit."""
+    """Run Unlimited-SVG (vLLM) in an isolated child process so the OS releases 100% of CUDA VRAM on exit."""
     cmd = [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -359,24 +334,44 @@ def _run_unlimited_svg_subprocess(model_dir: Path, input_image: Path, out_svg: P
         "--max-tokens",
         str(max_new_tokens),
     ]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    env = os.environ.copy()
+    repo_root = Path(__file__).resolve().parents[2]
+    venv_dir = Path(sys.executable).parent.parent
+    venv_cudnn = venv_dir / "lib" / "python3.12" / "site-packages" / "nvidia" / "cudnn" / "lib"
+    cuda_home = repo_root / ".cuda-toolkit" / "nvidia" / "cu13"
+    if cuda_home.is_dir():
+        env.setdefault("CUDA_HOME", str(cuda_home))
+        env["PATH"] = f"{cuda_home / 'bin'}:{venv_dir / 'bin'}:{env.get('PATH', '')}"
+        cur_ld = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{cuda_home / 'lib'}:{cur_ld}" if cur_ld else str(cuda_home / "lib")
+    else:
+        env["PATH"] = f"{venv_dir / 'bin'}:{env.get('PATH', '')}"
+    if venv_cudnn.is_dir():
+        cur_ld = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{venv_cudnn}:{cur_ld}" if cur_ld else str(venv_cudnn)
+    env["VLLM_USE_V2_MODEL_RUNNER"] = "0"
+    env["TRITON_ALLOW_NON_CONSTEXPR_GLOBALS"] = "1"
+    env["VLLM_USE_FLASHINFER_SAMPLER"] = "0"
+    env["VLLM_ALLREDUCE_USE_FLASHINFER"] = "0"
+    env.setdefault("CUDA_VISIBLE_DEVICES", "0")
+    proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if proc.returncode != 0 or not out_svg.is_file():
-        err = (proc.stderr or proc.stdout or "").strip()[-400:]
+        err = (proc.stderr or proc.stdout or "").strip()[-600:]
         raise RuntimeError(f"Unlimited-SVG worker failed (exit {proc.returncode}): {err}")
     return out_svg.read_text(encoding="utf-8")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate flat vector illustration (Flux) -> semantic SVG (Unlimited-SVG)")
+    parser = argparse.ArgumentParser(description="Generate flat vector illustration (Qwen-Image-2.1-Turbo) -> semantic SVG (Unlimited-SVG)")
     src_group = parser.add_mutually_exclusive_group(required=True)
-    src_group.add_argument("--prompt", help="Illustration prompt (generates flat illustration via Flux then converts to SVG)")
+    src_group.add_argument("--prompt", help="Illustration prompt (generates flat illustration via Qwen-Image-2.1-Turbo then converts to SVG)")
     src_group.add_argument("--input", help="Existing illustration PNG/JPG/WebP path to convert directly to SVG")
     parser.add_argument("--out", required=True, help="Output .svg file path")
-    parser.add_argument("--size", default="768x768", help="Flux generation size WxH (multiples of 32, default 768x768)")
-    parser.add_argument("--steps", type=int, default=4, help="Flux inference steps (default 4)")
-    parser.add_argument("--seed", type=int, default=None, help="Optional random seed for Flux")
-    parser.add_argument("--max-tokens", type=int, default=16000, help="Max SVG tokens for Unlimited-SVG (default 16000)")
-    parser.add_argument("--keep-png", help="Optional path to keep the intermediate Flux PNG")
+    parser.add_argument("--size", default="768x768", help="Image generation size WxH (multiples of 32, default 768x768)")
+    parser.add_argument("--steps", type=int, default=None, help="Inference steps (default: from image-gen.json, e.g. 8)")
+    parser.add_argument("--seed", type=int, default=None, help="Optional random seed for image generation")
+    parser.add_argument("--max-tokens", type=int, default=12000, help="Max SVG tokens for Unlimited-SVG (default 12000)")
+    parser.add_argument("--keep-png", help="Optional path to keep the intermediate illustration PNG")
     parser.add_argument("--keep-bg", action="store_true", help="Keep opaque canvas backdrop rectangle inside SVG")
     parser.add_argument("--model-dir", default=os.environ.get("INGINE_SVG_MODEL_DIR", str(DEFAULT_SVG_MODEL_DIR)))
     parser.add_argument("--_svg-worker", action="store_true", help=argparse.SUPPRESS)
@@ -393,6 +388,11 @@ def main() -> int:
         out_svg.write_text(svg_text, encoding="utf-8")
         return 0
 
+    def _on_sigterm(_signum, _frame):
+        raise KeyboardInterrupt("Received SIGTERM")
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
+
     t0 = time.monotonic()
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LOCK_PATH.open("w") as lock_fh:
@@ -408,8 +408,9 @@ def main() -> int:
                 if args.prompt:
                     cfg = load_image_config()
                     w, h = parse_size(args.size)
-                    png_path = Path(args.keep_png).expanduser().resolve() if args.keep_png else (Path(tmpdir) / "flux_illustration.png")
-                    _run_flux_sd_cli(cfg, _build_illustration_prompt(args.prompt), w, h, args.steps, args.seed, png_path)
+                    png_path = Path(args.keep_png).expanduser().resolve() if args.keep_png else (Path(tmpdir) / "illustration.png")
+                    steps = args.steps if args.steps is not None else int(cfg.get("default_steps", 8))
+                    _run_image_sd_cli(cfg, _build_illustration_prompt(args.prompt), w, h, steps, args.seed, png_path)
                     source_img = png_path
                 else:
                     source_img = Path(args.input).expanduser().resolve()
@@ -424,10 +425,7 @@ def main() -> int:
             if saved_ingine is not None:
                 _, argv, port = saved_ingine
                 _launch_ingine_serve(argv, used_systemd=used_systemd)
-                ingine_restarted = True
-
-        if ingine_restarted and saved_ingine is not None:
-            _wait_ingine_health(saved_ingine[2])
+                _wait_ingine_health(port)
 
     root = ElementTree.fromstring(svg_text)
     groups = [el.attrib["id"] for el in root.iter() if el.tag.split("}")[-1] == "g" and el.attrib.get("id")]

@@ -25,7 +25,7 @@ Running a frontier-class local coding agent on a **16 GB GPU (RTX 5060 Ti 16 GB)
 * **Powered by [`nokeepai/Inkling-2-Mini-Prime`](https://huggingface.co/nokeepai/Inkling-2-Mini-Prime) (v1.1)** — 26.4B MoE (3.4B active) looped transformer trained to stop overthinking, cut loops, and write working code instead of stalling in multi-turn debugging.
 * **Built-in Vision on CPU/RAM (0 Bytes of VRAM)** — Attach screenshots or images directly in chat (`Ctrl+V`, drag & drop, or file picker). The 23-layer ViT encoder runs lazily on CPU (`~1.1 GiB RAM`, AVX2/FMA) so your GPU keeps 100% of its VRAM for reasoning and context.
 * **BlackInk Studio (Web IDE + Coding Agent)** — A fast, zero-dependency Node.js web workspace (`:3080`) featuring streaming reasoning, tool execution, a VS Code-style syntax-highlighted file editor, file uploads, live app preview, and a real interactive OS bash terminal.
-* **Local Image Generation with Automatic GPU Handoff** — Built-in `gen-image` CLI (Flux.2-klein-4B via `stable-diffusion.cpp`) with automatic `systemd` GPU handoff: pauses `ingine-serve`, generates batched assets on CUDA in seconds, and seamlessly brings the LLM back online.
+* **Local Image & Animated SVG Generation with Automatic GPU Handoff** — Built-in `gen-image` CLI (**Qwen-Image-2.1-Turbo** GGUF via `stable-diffusion.cpp`) and `gen_svg_animated` (`Qwen-Image-2.1-Turbo` → `baidu/Unlimited-SVG` via `vLLM`) with automatic `systemd` GPU handoff: pauses `ingine-serve`, generates assets on CUDA in seconds, and seamlessly brings the LLM back online.
 * **Built-in Design Taste Skill (`TASTE`)** — Ships with an opinionated, site-agnostic frontend design system prompt distilled from community design-engineering standards (`skills/frontend-design.md`) so generated apps look intentional rather than generic AI templates.
 
 ---
@@ -40,7 +40,7 @@ Measured on **NVIDIA GeForce RTX 5060 Ti 16 GB (`sm_120a`)** with `--max-ctx 106
 | **Coding & Structured Generation** | **182 – 213 tok/s** |
 | **Conversational / Reasoning (PT-BR / EN)** | **120 – 183 tok/s** |
 | **Prompt Prefill (`prefill_chunk = 256`, FP4 MoE)** | **>3,180 tok/s** |
-| **Batch Local Image Gen (2 images: `1024×576` + `768×512`)** | **16.9 s** (including full GPU handoff & LLM recovery) |
+| **Local Image Gen (`Qwen-Image-2.1-Turbo`, `1024×1024`, 8 steps)** | **~15.5 s** on CUDA (with automatic `systemd` GPU handoff) |
 | **Vision Encoder VRAM Overhead** | **0 MiB** (runs on CPU/RAM) |
 
 ---
@@ -55,7 +55,8 @@ Browser (LAN / Localhost)
   └── ingine-serve (:8090)     ──▶  OpenAI-Compatible API (/v1/chat/completions, /v1/models, /health)
         ├── GPU (16 GB Blackwell)   NVFP4 Experts · FP8 Dense · 104K Q4 KV Cache · DSpark Speculator
         ├── CPU / RAM (~1.1 GiB)    Lazy 23-Layer Vision Encoder (image_url multimodal support)
-        └── gen-image (on-demand)   Systemd GPU Handoff ──▶ Flux.2-klein-4B CUDA ──▶ Auto-Resume LLM
+        ├── gen-image (on-demand)   Systemd GPU Handoff ──▶ Qwen-Image-2.1-Turbo CUDA ──▶ Auto-Resume LLM
+        └── gen_svg_animated        Systemd GPU Handoff ──▶ Qwen-Image-2.1-Turbo + Unlimited-SVG (vLLM) ──▶ Auto-Resume LLM
 ```
 
 ---
@@ -86,6 +87,21 @@ bash setup.sh
 ```
 
 Option **1** in `setup.sh` validates your GPU/driver, installs a private isolated CUDA 13.4 toolkit + CMake/Ninja, compiles `ingine-serve`, and downloads & SHA-256-verifies the pinned `nokeepai/Inkling-2-Mini-Prime` weights defined in [`runtime-manifest.json`](runtime-manifest.json).
+
+### Full Reproducible Stack (Image Gen, Animated SVG & Systemd Services)
+
+To replicate the complete production setup on a clean machine:
+
+```bash
+# 1. Install local image generation (Qwen-Image-2.1-Turbo GGUF + stable-diffusion.cpp CUDA)
+bash scripts/install_image_gen.sh
+
+# 2. Install animated character SVG pipeline (baidu/Unlimited-SVG on vLLM)
+bash scripts/install-svg-gen.sh
+
+# 3. Install systemd services (blackink-ingine + blackink-studio) & GPU handoff sudoers rule
+bash scripts/install-services.sh
+```
 
 ---
 
@@ -162,8 +178,8 @@ for chunk in stream:
 | [`runtime-manifest.json`](runtime-manifest.json) | Single source of truth for pinned model weights, SHA-256 hashes, serving flags, and CUDA toolchain |
 | [`native/`](native/) | C++20 / CUDA Blackwell (`sm_120a`) inference engine (`ingine-serve`), FP4 MoE kernels, Q4 KV cache, CPU vision encoder |
 | [`scripts/blackink-studio/`](scripts/blackink-studio/) | BlackInk Studio Web IDE, multimodal agent server, `config.json`, and `skills/frontend-design.md` |
-| [`tools/image_gen/`](tools/image_gen/) | Local `gen-image` CLI with batch support and automatic `systemd` GPU handoff |
-| [`scripts/ingine`](scripts/ingine) & [`scripts/install.sh`](scripts/install.sh) | Reproducible installer, build pipeline, and server manager |
+| [`tools/image_gen/`](tools/image_gen/) | Local `gen-image` (`Qwen-Image-2.1-Turbo`) & `gen_svg_animated` (`Unlimited-SVG`) CLIs with automatic `systemd` GPU handoff |
+| [`scripts/ingine`](scripts/ingine), [`scripts/install.sh`](scripts/install.sh), [`scripts/install_image_gen.sh`](scripts/install_image_gen.sh), [`scripts/install-svg-gen.sh`](scripts/install-svg-gen.sh), [`scripts/install-services.sh`](scripts/install-services.sh) | Fully reproducible installer, media pipelines, and `systemd` service setup |
 
 ---
 
@@ -173,6 +189,8 @@ Licensed under **Apache-2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
 
 * Base architecture & weights: [Thinking Machines Lab — Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (Apache-2.0)
 * Default tuned checkpoint: [nokeepai/Inkling-2-Mini-Prime](https://huggingface.co/nokeepai/Inkling-2-Mini-Prime) (Apache-2.0)
+* Default image model: [Qwen-Image-2.1-Turbo](https://huggingface.co/Qwen/Qwen-Image-2.1) (`qwen-research` license) via GGUF (`abenzerps/Qwen-Image-2.1-Turbo-Quantized`)
+* Semantic SVG vectorizer: [baidu/Unlimited-SVG](https://huggingface.co/baidu/Unlimited-SVG)
 * Upstream engine foundation: `ingine`
 * CUDA runtime components retain NVIDIA's license terms.
 
