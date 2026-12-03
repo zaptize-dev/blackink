@@ -7,6 +7,7 @@ SD_DIR="${INGINE_SD_CPP_DIR:-$ROOT/.tools/stable-diffusion.cpp}"
 MODEL_DIR="${INGINE_IMAGE_MODEL_DIR:-$ROOT/models/image}/qwen-image-2.1-turbo"
 DIFFUSION_FILE="$MODEL_DIR/qwen-image-2.1-turbo-Q4_K_M.gguf"
 LLM_FILE="$MODEL_DIR/Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"
+LLM_VISION_FILE="$MODEL_DIR/mmproj-F16.gguf"
 VAE_FILE="$MODEL_DIR/qwen_image_2.1_vae_bf16.safetensors"
 CUDA_ROOT="${CUDAToolkit_ROOT:-$ROOT/.cuda-toolkit/nvidia/cu13}"
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ingine"
@@ -65,7 +66,7 @@ if [[ -x "$CUDA_ROOT/bin/nvcc" ]]; then
 fi
 
 mkdir -p "$MODEL_DIR"
-if [[ ! -f "$DIFFUSION_FILE" || ! -f "$LLM_FILE" || ! -f "$VAE_FILE" ]]; then
+if [[ ! -f "$DIFFUSION_FILE" || ! -f "$LLM_FILE" || ! -f "$LLM_VISION_FILE" || ! -f "$VAE_FILE" ]]; then
   echo "Downloading default image model..."
   "$VENV_DIR/bin/python" - "$MODEL_DIR" <<'PY'
 import os, shutil, sys
@@ -75,6 +76,7 @@ d = sys.argv[1]
 files = [
     ("abenzerps/Qwen-Image-2.1-Turbo-Quantized", "qwen-image-2.1-turbo-Q4_K_M.gguf", "qwen-image-2.1-turbo-Q4_K_M.gguf"),
     ("unsloth/Qwen3-VL-8B-Instruct-GGUF", "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf", "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf"),
+    ("unsloth/Qwen3-VL-8B-Instruct-GGUF", "mmproj-F16.gguf", "mmproj-F16.gguf"),
     ("unsloth/Qwen-Image-2.1-FP8", "vae/qwen_image_2.1_vae_bf16.safetensors", "qwen_image_2.1_vae_bf16.safetensors"),
 ]
 for repo, src, dst in files:
@@ -98,6 +100,7 @@ cat > "$CFG_FILE" <<EOF
   "ld_library_path": "$CUDA_LIB",
   "diffusion_model": "$DIFFUSION_FILE",
   "llm_path": "$LLM_FILE",
+  "llm_vision_path": "$LLM_VISION_FILE",
   "vae_path": "$VAE_FILE",
   "sampler": "euler",
   "threads": 8,

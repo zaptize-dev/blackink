@@ -219,6 +219,7 @@ def _run_sd_cli(
     seed: int | None,
     out_path: Path,
     use_cuda: bool = False,
+    ref_images: list[Path] | None = None,
 ) -> None:
     sd_bin = str(
         (cfg.get("sd_cli_cuda_bin") if use_cuda else None)
@@ -255,11 +256,14 @@ def _run_sd_cli(
         ("--clip_g", "clip_g"),
         ("--t5xxl", "t5xxl"),
         ("--llm", "llm_path"),
+        ("--llm_vision", "llm_vision_path"),
         ("--sampling-method", "sampler"),
     ]:
         val = cfg.get(key)
         if val:
             cmd.extend([flag, str(val)])
+    for ref in ref_images or []:
+        cmd.extend(["-r", str(ref)])
     for extra in cfg.get("extra_args", []):
         cmd.append(str(extra))
     env = os.environ.copy()
@@ -269,7 +273,8 @@ def _run_sd_cli(
         env["LD_LIBRARY_PATH"] = f"{ld_extra}:{cur_ld}" if cur_ld else str(ld_extra)
     proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     if proc.returncode != 0 or not out_path.is_file():
-        raise RuntimeError(f"Image generation failed with exit code {proc.returncode}")
+        err_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+        raise RuntimeError(f"Image generation failed with exit code {proc.returncode}: {err_tail}")
 
 
 def _clean_alpha(img):
@@ -350,6 +355,15 @@ def generate_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
         seed = int(item["seed"]) if item.get("seed") is not None else None
         quality = int(item.get("quality", 85))
         compress = bool(item.get("compress", False))
+        raw_refs = item.get("refs") or item.get("ref") or []
+        if isinstance(raw_refs, str):
+            raw_refs = [raw_refs]
+        ref_paths: list[Path] = []
+        for r in raw_refs:
+            rp = Path(str(r)).expanduser().resolve()
+            if not rp.is_file():
+                raise FileNotFoundError(f"Reference image not found: {rp}")
+            ref_paths.append(rp)
         eff_prompt, eff_neg = _prepare_prompts(str(item["prompt"]), base_neg, transparent)
         prepared.append(
             {
@@ -364,6 +378,7 @@ def generate_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
                 "transparent": transparent,
                 "quality": quality,
                 "compress": compress,
+                "ref_images": ref_paths,
             }
         )
 
@@ -397,6 +412,7 @@ def generate_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
                         job["seed"],
                         job["out_path"],
                         use_cuda=gpu_handoff,
+                        ref_images=job["ref_images"],
                     )
             finally:
                 if saved_ingine is not None:
@@ -443,6 +459,7 @@ def generate_image(
     transparent: bool = False,
     quality: int = 85,
     compress: bool = False,
+    refs: list[str] | None = None,
 ) -> dict[str, Any]:
     res = generate_batch(
         [
@@ -456,6 +473,7 @@ def generate_image(
                 "transparent": transparent,
                 "quality": quality,
                 "compress": compress,
+                "refs": refs or [],
             }
         ]
     )
@@ -491,6 +509,14 @@ def main() -> int:
     parser.add_argument("--guidance", type=float, default=None, help="Optional guidance scale")
     parser.add_argument("--seed", type=int, default=None, help="Optional random seed")
     parser.add_argument(
+        "--ref",
+        "--ref-image",
+        dest="refs",
+        action="append",
+        default=[],
+        help="Optional reference/source image path for editing or style/subject guidance (repeatable)",
+    )
+    parser.add_argument(
         "--transparent",
         action="store_true",
         help="Generate directly with native RGBA alpha transparency (.png or .webp)",
@@ -512,12 +538,18 @@ def main() -> int:
         for item in items:
             if isinstance(item, dict) and "out" in item:
                 item["out"] = str(Path(str(item["out"])).expanduser().resolve())
+            if isinstance(item, dict) and (item.get("refs") or item.get("ref")):
+                raw_refs = item.get("refs") or item.get("ref")
+                if isinstance(raw_refs, str):
+                    raw_refs = [raw_refs]
+                item["refs"] = [str(Path(str(r)).expanduser().resolve()) for r in raw_refs]
         result = _try_host_daemon({"items": items})
         if result is None:
             result = generate_batch(items)
     else:
         if not args.prompt or not args.out:
             parser.error("--prompt and --out are required unless --batch is used")
+        resolved_refs = [str(Path(r).expanduser().resolve()) for r in (args.refs or [])]
         payload_dict = {
             "prompt": args.prompt,
             "out": str(Path(args.out).expanduser().resolve()),
@@ -528,6 +560,7 @@ def main() -> int:
             "transparent": bool(args.transparent),
             "quality": args.quality,
             "compress": bool(args.compress),
+            "refs": resolved_refs,
         }
         result = _try_host_daemon(payload_dict)
         if result is None:
@@ -541,6 +574,7 @@ def main() -> int:
                 transparent=bool(args.transparent),
                 quality=args.quality,
                 compress=bool(args.compress),
+                refs=resolved_refs,
             )
     if not result.get("ok"):
         raise RuntimeError(str(result.get("error", "Image generation failed")))

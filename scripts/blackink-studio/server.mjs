@@ -357,7 +357,7 @@ function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDepl
     '- Inspect existing files in this project with list_dir/read_file before editing.',
     '- Surgical file edits: use write_file for brand-new files and edit_file for targeted changes to existing files. Write complete, well-structured files without artificial line limits, and organize web/app projects into separate clean files (e.g., index.html, styles.css, app.js, or modular source files) instead of cramming everything into one file.',
     `- Preview & access link: pick an unused TCP port in 4100-4999 (check with ss -ltn), bind the server to 0.0.0.0, detach it cleanly (nohup setsid <cmd> >/tmp/preview-<PORT>.log 2>&1 </dev/null &), verify it is listening, and ALWAYS report the LAN URL http://${LAN_IP}:<PORT>/ (never 127.0.0.1 or localhost).`,
-    '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos or realistic hero banners, use ~/.local/bin/gen-image in the foreground (never background it; width/height MUST be multiples of 32 like 512x512, 768x512, 1024x576; use --batch via stdin for 2+ images). For optional 2D animated vector characters or brand mascots (ONLY when requested or fitting the brand — never mandatory on every hero, and NEVER for photos, UI mockups, ERP/app/phone screens, dashboards, or flowcharts), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/mascot.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
+    '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos, hero banners, or editing/variations from a reference image, use ~/.local/bin/gen-image in the foreground (never background it; width/height MUST be multiples of 32 like 512x512, 768x512, 1024x576; pass --ref <path> one or more times for reference/editing images, --transparent for native RGBA alpha, and --batch via stdin for 2+ images). For optional 2D animated vector characters or brand mascots (ONLY when requested or fitting the brand — never mandatory on every hero, and NEVER for photos, UI mockups, ERP/app/phone screens, dashboards, or flowcharts), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/mascot.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
     '- Pre-installed tools (never reinstall): headless browser testing is at ~/.local/bin/pw-python (Playwright + Chromium; never install Playwright/Chrome). Also available: ~/.local/bin/blackink-deploy (one-command GitHub + Coolify deploy/update), ~/.local/bin/uv, node, npm, python3, jq, git, curl.',
     '- GitHub & Coolify deploy: ALWAYS use ~/.local/bin/blackink-deploy (`up`, `update -m "..."`, `status`) instead of manual Coolify API curl calls; include a clean Dockerfile and .gitignore inside the project folder.',
     '- Be concise and verify your work before reporting done.',
@@ -930,9 +930,27 @@ const server = http.createServer(async (req, res) => {
         session.title = effectivePrompt.slice(0, 48);
       }
       if (images.length) {
+        const savedRefPaths = [];
+        try {
+          const refsDir = safeResolve(projectDir, 'assets/_refs');
+          await fsp.mkdir(refsDir, { recursive: true });
+          const stamp = Date.now();
+          for (let i = 0; i < images.length; i++) {
+            const m = images[i].dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i);
+            if (!m) continue;
+            const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+            const fname = `ref-${stamp}-${i + 1}.${ext}`;
+            const dest = safeResolve(refsDir, fname);
+            await fsp.writeFile(dest, Buffer.from(m[2], 'base64'));
+            savedRefPaths.push(`./assets/_refs/${fname}`);
+          }
+        } catch { }
+        const refNote = savedRefPaths.length
+          ? `\n\n[Attached images saved in project for reference/editing via gen-image --ref: ${savedRefPaths.join(', ')}]`
+          : '';
         const contentParts = [
           ...images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
-          { type: 'text', text: effectivePrompt },
+          { type: 'text', text: `${effectivePrompt}${refNote}` },
         ];
         session.messages.push({ role: 'user', content: contentParts });
       } else {

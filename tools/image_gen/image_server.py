@@ -49,6 +49,7 @@ class ImageHandler(BaseHTTPRequestHandler):
                     transparent=bool(req.get("transparent", False)),
                     quality=int(req.get("quality", 85)),
                     compress=bool(req.get("compress", False)),
+                    refs=req.get("refs") or [],
                 )
             self._send_json(200, result)
         except Exception as exc:
