@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
+import { createTelegramBridge } from './telegram.mjs';
 
 function detectLanIp() {
   if (process.env.STUDIO_PUBLIC_HOST) return process.env.STUDIO_PUBLIC_HOST;
@@ -623,6 +624,289 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta }) {
 
 const activeRuns = new Map();
 
+async function runAgentTask({ session, userPrompt, images = [], reasoningEffort = DEFAULT_EFFORT, onEvent = () => {} }) {
+  const sessionId = session.id;
+  if (activeRuns.has(sessionId)) {
+    throw new Error('Esta sessão já está trabalhando em segundo plano.');
+  }
+
+  const effectivePrompt = (userPrompt || '').trim() || 'Analise a(s) imagem(ns) anexada(s).';
+  let autoCreatedProject = null;
+  if ((!session.project || session.project === '.') && effectivePrompt) {
+    autoCreatedProject = await createUniqueProjectForPrompt(effectivePrompt);
+    session.project = autoCreatedProject;
+  }
+  const projectDir = getProjectDir(session.project);
+
+  if (!session.messages.length && effectivePrompt) {
+    session.title = effectivePrompt.slice(0, 48);
+  }
+  if (images.length) {
+    const savedRefPaths = [];
+    try {
+      const refsDir = safeResolve(projectDir, 'assets/_refs');
+      await fsp.mkdir(refsDir, { recursive: true });
+      const stamp = Date.now();
+      for (let i = 0; i < images.length; i++) {
+        const m = images[i].dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i);
+        if (!m) continue;
+        const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+        const fname = `ref-${stamp}-${i + 1}.${ext}`;
+        const dest = safeResolve(refsDir, fname);
+        await fsp.writeFile(dest, Buffer.from(m[2], 'base64'));
+        savedRefPaths.push(`./assets/_refs/${fname}`);
+      }
+    } catch { }
+    const refNote = savedRefPaths.length
+      ? `\n\n[Attached images saved in project for reference/editing via gen-image --ref: ${savedRefPaths.join(', ')}]`
+      : '';
+    const contentParts = [
+      ...images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
+      { type: 'text', text: `${effectivePrompt}${refNote}` },
+    ];
+    session.messages.push({ role: 'user', content: contentParts });
+  } else {
+    session.messages.push({ role: 'user', content: effectivePrompt });
+  }
+  session.uiLog.push({
+    type: 'user',
+    text: userPrompt,
+    ...(images.length ? { images } : {}),
+  });
+  await saveSession(session);
+
+  if (autoCreatedProject) {
+    onEvent('project_changed', { project: autoCreatedProject });
+  }
+
+  const ctrl = new AbortController();
+  const runState = { ctrl, status: 'Iniciando...', step: 0, startedAt: Date.now() };
+  activeRuns.set(sessionId, runState);
+
+  const taskStart = performance.now();
+  let llmTotalMs = 0;
+  let toolsTotalMs = 0;
+  let toolCount = 0;
+  let stepCount = 0;
+  let finalText = '';
+
+  try {
+    const prunedCount = pruneOldToolResults(session.messages);
+    if (prunedCount > 0) {
+      await saveSession(session);
+    }
+
+    const useFrontendSkill = needsFrontendSkill(effectivePrompt, session);
+    const useDeploySkill = needsDeploySkill(effectivePrompt);
+    if (useFrontendSkill) {
+      onEvent('status', { text: '✦ Skill frontend-design ativada' });
+    }
+    if (useDeploySkill) {
+      onEvent('status', { text: '✦ Skill coolify-deploy ativada' });
+    }
+    const systemPrompt = buildSystemPrompt(projectDir, useFrontendSkill, useDeploySkill);
+    const recentSigs = [];
+    let cycleWarnings = 0;
+
+    for (let step = 0; !ctrl.signal.aborted; step++) {
+      if (ctrl.signal.aborted) break;
+      if ((session.promptTokens || 0) > MODEL_CONTEXT * 0.8) {
+        onEvent('status', { text: 'Compactando contexto automaticamente...' });
+        session.messages = await compactMessages(session.messages);
+        session.promptTokens = Math.round(JSON.stringify(session.messages).length / 4);
+        session.uiLog.push({ type: 'system', text: 'Compactação automática executada.' });
+      }
+      stepCount = step + 1;
+      runState.step = stepCount;
+      runState.status = `Pensando (passo ${stepCount})...`;
+      onEvent('turn_start', { step });
+
+      const turn = await streamModelTurn({
+        messages: [{ role: 'system', content: systemPrompt }, ...session.messages],
+        reasoningEffort,
+        signal: ctrl.signal,
+        onDelta: (d) => onEvent('delta', d),
+      });
+      llmTotalMs += turn.metrics.totalMs;
+
+      if (turn.usage?.prompt_tokens) {
+        session.promptTokens = turn.usage.prompt_tokens + (turn.usage.completion_tokens || 0);
+      }
+
+      onEvent('turn_metrics', {
+        ...turn.metrics,
+        promptTokens: session.promptTokens,
+        contextLimit: MODEL_CONTEXT,
+      });
+
+      const assistantMsg = { role: 'assistant', content: turn.content || '' };
+      if (turn.toolCalls.length) assistantMsg.tool_calls = turn.toolCalls;
+      session.messages.push(assistantMsg);
+      session.uiLog.push({
+        type: 'assistant',
+        reasoning: turn.reasoning,
+        text: turn.content,
+        metrics: turn.metrics,
+      });
+      if (turn.content && turn.content.trim()) {
+        finalText = turn.content.trim();
+      }
+
+      if (turn.loopDetected && !turn.toolCalls.length) {
+        onEvent('status', { text: 'Loop de repetição detectado e interrompido — retomando...' });
+        session.messages.pop();
+        session.uiLog.pop();
+        session.messages.push({ role: 'user', content: 'Stop repeating yourself. Output a concise final answer or call the next tool directly.' });
+        await saveSession(session);
+        continue;
+      }
+
+      if (!turn.toolCalls.length) {
+        if (turn.finishReason === 'length') {
+          onEvent('status', { text: 'Resposta atingiu limite de tokens — continuando...' });
+          session.messages.push({ role: 'user', content: 'Your previous response hit the token limit before calling a tool. Continue directly and use write_file/edit_file in smaller parts.' });
+          await saveSession(session);
+          continue;
+        }
+        await saveSession(session);
+        break;
+      }
+
+      const parsedCalls = turn.toolCalls.map((tc) => {
+        let parsedArgs = {};
+        try { parsedArgs = JSON.parse(tc.function.arguments || '{}'); } catch { }
+        onEvent('tool_start', { id: tc.id, name: tc.function.name, args: parsedArgs });
+        return { tc, parsedArgs };
+      });
+      const toolNames = parsedCalls.map((c) => c.tc.function.name).join(', ');
+      runState.status = `Executando ${toolNames} (passo ${stepCount})...`;
+
+      const results = await Promise.all(parsedCalls.map(async ({ tc, parsedArgs }) => {
+        const tTool0 = performance.now();
+        const output = await executeTool(tc.function.name, parsedArgs, projectDir);
+        const toolDurationMs = Math.round(performance.now() - tTool0);
+        return { tc, parsedArgs, output, toolDurationMs };
+      }));
+
+      for (const { tc, parsedArgs, output, toolDurationMs } of results) {
+        toolsTotalMs += toolDurationMs;
+        toolCount += 1;
+        const cappedOutput = output.length > 8000 ? output.slice(0, 8000) + `\n... [truncado: ${output.length} chars]` : output;
+        onEvent('tool_result', { id: tc.id, name: tc.function.name, durationMs: toolDurationMs, output: cappedOutput.slice(0, 6000) });
+
+        session.messages.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          content: cappedOutput,
+        });
+        session.uiLog.push({
+          type: 'tool',
+          name: tc.function.name,
+          args: parsedArgs,
+          durationMs: toolDurationMs,
+          output: cappedOutput.slice(0, 4000),
+        });
+      }
+      const normSig = turn.toolCalls
+        .map((t) => `${t.function.name}:${String(t.function.arguments || '').replace(/\b\d{4,}\b/g, '<PID>')}`)
+        .join('|');
+      recentSigs.push(normSig);
+      if (recentSigs.length > 8) recentSigs.shift();
+
+      const n = recentSigs.length;
+      const isCycle1 = n >= 4 && recentSigs[n - 1] === recentSigs[n - 2] && recentSigs[n - 2] === recentSigs[n - 3];
+      const isCycle2 = n >= 6 && recentSigs[n - 1] === recentSigs[n - 3] && recentSigs[n - 3] === recentSigs[n - 5] && recentSigs[n - 2] === recentSigs[n - 4];
+
+      if (isCycle1 || isCycle2) {
+        cycleWarnings += 1;
+        if (cycleWarnings >= 2) {
+          session.uiLog.push({ type: 'system', text: 'Ciclo repetitivo de ferramentas interrompido automaticamente.' });
+          await saveSession(session);
+          break;
+        }
+        onEvent('status', { text: 'Ciclo repetitivo detectado — forçando nova estratégia...' });
+        session.messages.push({
+          role: 'user',
+          content: 'ALERT: You are stuck repeating the exact same failing tool cycle. Stop repeating it. Diagnose the root cause with a different command/read_file, or summarize what is failing.',
+        });
+      }
+      await saveSession(session);
+    }
+
+    const activity = {
+      totalMs: Math.round(performance.now() - taskStart),
+      llmMs: Math.round(llmTotalMs),
+      toolsMs: Math.round(toolsTotalMs),
+      steps: stepCount,
+      toolCount,
+    };
+    session.uiLog.push({ type: 'activity', ...activity });
+    await saveSession(session);
+    onEvent('done', { sessionId, title: session.title, promptTokens: session.promptTokens, activity });
+    return { finalText, activity };
+  } catch (err) {
+    if (!ctrl.signal.aborted) {
+      session.uiLog.push({ type: 'system', text: `Erro: ${err.message}` });
+      await saveSession(session).catch(() => {});
+      onEvent('error', { message: err.message });
+    }
+    throw err;
+  } finally {
+    activeRuns.delete(sessionId);
+  }
+}
+
+async function listSessionsMeta() {
+  const files = (await fsp.readdir(SESSIONS_DIR)).filter((f) => f.endsWith('.json'));
+  const sessions = [];
+  for (const f of files) {
+    try {
+      const s = JSON.parse(await fsp.readFile(path.join(SESSIONS_DIR, f), 'utf8'));
+      const run = activeRuns.get(s.id);
+      sessions.push({
+        id: s.id,
+        title: s.title,
+        project: s.project,
+        updatedAt: s.updatedAt,
+        promptTokens: s.promptTokens || 0,
+        running: Boolean(run),
+        runStatus: run ? run.status : null,
+      });
+    } catch { }
+  }
+  sessions.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  return sessions;
+}
+
+async function listProjectsNames() {
+  const entries = await fsp.readdir(WORKSPACE_ROOT, { withFileTypes: true }).catch(() => []);
+  return entries
+    .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+    .map((e) => e.name)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+const telegramBridge = createTelegramBridge({
+  workspaceRoot: WORKSPACE_ROOT,
+  defaultEffort: DEFAULT_EFFORT,
+  getProjectDir,
+  listProjects: listProjectsNames,
+  loadSession,
+  saveSession,
+  listSessions: listSessionsMeta,
+  createUniqueProjectForPrompt,
+  runAgentTask,
+  stopSessionRun: (id) => {
+    const run = activeRuns.get(id);
+    if (run?.ctrl) {
+      run.ctrl.abort();
+      return true;
+    }
+    return false;
+  },
+  getSessionRun: (id) => activeRuns.get(id) || null,
+});
+
 function proxyPreview(req, res, port, restPath) {
   const headers = { ...req.headers, host: `127.0.0.1:${port}` };
   const proxyReq = http.request(
@@ -820,25 +1104,18 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, port: targetPort });
     }
 
+    if (p === '/api/telegram/status' && req.method === 'GET') {
+      return sendJson(res, 200, telegramBridge.getStatus());
+    }
+
+    if (p === '/api/telegram/config' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const out = await telegramBridge.updateConfig(body || {});
+      return sendJson(res, out.ok ? 200 : 400, out);
+    }
+
     if (p === '/api/sessions' && req.method === 'GET') {
-      const files = (await fsp.readdir(SESSIONS_DIR)).filter((f) => f.endsWith('.json'));
-      const sessions = [];
-      for (const f of files) {
-        try {
-          const s = JSON.parse(await fsp.readFile(path.join(SESSIONS_DIR, f), 'utf8'));
-          const run = activeRuns.get(s.id);
-          sessions.push({
-            id: s.id,
-            title: s.title,
-            project: s.project,
-            updatedAt: s.updatedAt,
-            promptTokens: s.promptTokens || 0,
-            running: Boolean(run),
-            runStatus: run ? run.status : null,
-          });
-        } catch { }
-      }
-      sessions.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      const sessions = await listSessionsMeta();
       return sendJson(res, 200, { sessions });
     }
 
@@ -918,51 +1195,6 @@ const server = http.createServer(async (req, res) => {
       const effectivePrompt = userPrompt || 'Analise a(s) imagem(ns) anexada(s).';
       const reasoningEffort = String(body.reasoning_effort ?? DEFAULT_EFFORT);
       if (body.project) session.project = body.project;
-
-      let autoCreatedProject = null;
-      if ((!session.project || session.project === '.') && effectivePrompt) {
-        autoCreatedProject = await createUniqueProjectForPrompt(effectivePrompt);
-        session.project = autoCreatedProject;
-      }
-      const projectDir = getProjectDir(session.project);
-
-      if (!session.messages.length && effectivePrompt) {
-        session.title = effectivePrompt.slice(0, 48);
-      }
-      if (images.length) {
-        const savedRefPaths = [];
-        try {
-          const refsDir = safeResolve(projectDir, 'assets/_refs');
-          await fsp.mkdir(refsDir, { recursive: true });
-          const stamp = Date.now();
-          for (let i = 0; i < images.length; i++) {
-            const m = images[i].dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i);
-            if (!m) continue;
-            const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
-            const fname = `ref-${stamp}-${i + 1}.${ext}`;
-            const dest = safeResolve(refsDir, fname);
-            await fsp.writeFile(dest, Buffer.from(m[2], 'base64'));
-            savedRefPaths.push(`./assets/_refs/${fname}`);
-          }
-        } catch { }
-        const refNote = savedRefPaths.length
-          ? `\n\n[Attached images saved in project for reference/editing via gen-image --ref: ${savedRefPaths.join(', ')}]`
-          : '';
-        const contentParts = [
-          ...images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUrl } })),
-          { type: 'text', text: `${effectivePrompt}${refNote}` },
-        ];
-        session.messages.push({ role: 'user', content: contentParts });
-      } else {
-        session.messages.push({ role: 'user', content: effectivePrompt });
-      }
-      session.uiLog.push({
-        type: 'user',
-        text: userPrompt,
-        ...(images.length ? { images } : {}),
-      });
-      await saveSession(session);
-
       if (activeRuns.has(sessionId)) {
         return sendJson(res, 409, { error: 'Esta sessão já está trabalhando em segundo plano.' });
       }
@@ -974,185 +1206,17 @@ const server = http.createServer(async (req, res) => {
         'X-Accel-Buffering': 'no',
       });
 
-      if (autoCreatedProject) {
-        sendSse(res, 'project_changed', { project: autoCreatedProject });
-      }
-
-      const ctrl = new AbortController();
-      const runState = { ctrl, status: 'Iniciando...', step: 0, startedAt: Date.now() };
-      activeRuns.set(sessionId, runState);
-      // Do NOT abort when client disconnects (closing tab or turning off PC):
-      // agent continues in the background, saves every step to disk, and only stops via /stop.
-
-      const taskStart = performance.now();
-      let llmTotalMs = 0;
-      let toolsTotalMs = 0;
-      let toolCount = 0;
-      let stepCount = 0;
-
       try {
-        // Prune old tool outputs once before the step loop so the prefix stays immutable for CUDA KV cache reuse
-        const prunedCount = pruneOldToolResults(session.messages);
-        if (prunedCount > 0) {
-          await saveSession(session);
-        }
-
-        const useFrontendSkill = needsFrontendSkill(userPrompt, session);
-        const useDeploySkill = needsDeploySkill(userPrompt);
-        if (useFrontendSkill) {
-          sendSse(res, 'status', { text: '✦ Skill frontend-design ativada' });
-        }
-        if (useDeploySkill) {
-          sendSse(res, 'status', { text: '✦ Skill coolify-deploy ativada' });
-        }
-        const systemPrompt = buildSystemPrompt(projectDir, useFrontendSkill, useDeploySkill);
-        const recentSigs = [];
-        let cycleWarnings = 0;
-        let forceFullEffort = false;
-        for (let step = 0; !ctrl.signal.aborted; step++) {
-          if (ctrl.signal.aborted) break;
-          // Auto-compact if approaching 80% of MODEL_CONTEXT (even mid-task)
-          if ((session.promptTokens || 0) > MODEL_CONTEXT * 0.8) {
-            sendSse(res, 'status', { text: 'Compactando contexto automaticamente...' });
-            session.messages = await compactMessages(session.messages);
-            session.promptTokens = Math.round(JSON.stringify(session.messages).length / 4);
-            session.uiLog.push({ type: 'system', text: 'Compactação automática executada.' });
-          }
-          stepCount = step + 1;
-          runState.step = stepCount;
-          runState.status = `Pensando (passo ${stepCount})...`;
-          sendSse(res, 'turn_start', { step });
-
-          const stepEffort = reasoningEffort;
-          forceFullEffort = false;
-
-          const turn = await streamModelTurn({
-            messages: [{ role: 'system', content: systemPrompt }, ...session.messages],
-            reasoningEffort: stepEffort,
-            signal: ctrl.signal,
-            onDelta: (d) => sendSse(res, 'delta', d),
-          });
-          llmTotalMs += turn.metrics.totalMs;
-
-          if (turn.usage?.prompt_tokens) {
-            session.promptTokens = turn.usage.prompt_tokens + (turn.usage.completion_tokens || 0);
-          }
-
-          sendSse(res, 'turn_metrics', {
-            ...turn.metrics,
-            promptTokens: session.promptTokens,
-            contextLimit: MODEL_CONTEXT,
-          });
-
-          const assistantMsg = { role: 'assistant', content: turn.content || '' };
-          if (turn.toolCalls.length) assistantMsg.tool_calls = turn.toolCalls;
-          session.messages.push(assistantMsg);
-          session.uiLog.push({
-            type: 'assistant',
-            reasoning: turn.reasoning,
-            text: turn.content,
-            metrics: turn.metrics,
-          });
-
-          if (turn.loopDetected && !turn.toolCalls.length) {
-            sendSse(res, 'status', { text: 'Loop de repetição detectado e interrompido — retomando...' });
-            session.messages.pop();
-            session.uiLog.pop();
-            session.messages.push({ role: 'user', content: 'Stop repeating yourself. Output a concise final answer or call the next tool directly.' });
-            await saveSession(session);
-            continue;
-          }
-
-          if (!turn.toolCalls.length) {
-            if (turn.finishReason === 'length') {
-              sendSse(res, 'status', { text: 'Resposta atingiu limite de tokens — continuando...' });
-              session.messages.push({ role: 'user', content: 'Your previous response hit the token limit before calling a tool. Continue directly and use write_file/edit_file in smaller parts.' });
-              await saveSession(session);
-              continue;
-            }
-            await saveSession(session);
-            break;
-          }
-
-          const parsedCalls = turn.toolCalls.map((tc) => {
-            let parsedArgs = {};
-            try { parsedArgs = JSON.parse(tc.function.arguments || '{}'); } catch { }
-            sendSse(res, 'tool_start', { id: tc.id, name: tc.function.name, args: parsedArgs });
-            return { tc, parsedArgs };
-          });
-          const toolNames = parsedCalls.map((c) => c.tc.function.name).join(', ');
-          runState.status = `Executando ${toolNames} (passo ${stepCount})...`;
-
-          const results = await Promise.all(parsedCalls.map(async ({ tc, parsedArgs }) => {
-            const tTool0 = performance.now();
-            const output = await executeTool(tc.function.name, parsedArgs, projectDir);
-            const toolDurationMs = Math.round(performance.now() - tTool0);
-            return { tc, parsedArgs, output, toolDurationMs };
-          }));
-
-          for (const { tc, parsedArgs, output, toolDurationMs } of results) {
-            toolsTotalMs += toolDurationMs;
-            toolCount += 1;
-            const cappedOutput = output.length > 8000 ? output.slice(0, 8000) + `\n... [truncado: ${output.length} chars]` : output;
-            sendSse(res, 'tool_result', { id: tc.id, name: tc.function.name, durationMs: toolDurationMs, output: cappedOutput.slice(0, 6000) });
-
-            session.messages.push({
-              role: 'tool',
-              tool_call_id: tc.id,
-              content: cappedOutput,
-            });
-            session.uiLog.push({
-              type: 'tool',
-              name: tc.function.name,
-              args: parsedArgs,
-              durationMs: toolDurationMs,
-              output: cappedOutput.slice(0, 4000),
-            });
-          }
-          const normSig = turn.toolCalls
-            .map((t) => `${t.function.name}:${String(t.function.arguments || '').replace(/\b\d{4,}\b/g, '<PID>')}`)
-            .join('|');
-          recentSigs.push(normSig);
-          if (recentSigs.length > 8) recentSigs.shift();
-
-          const n = recentSigs.length;
-          const isCycle1 = n >= 4 && recentSigs[n - 1] === recentSigs[n - 2] && recentSigs[n - 2] === recentSigs[n - 3];
-          const isCycle2 = n >= 6 && recentSigs[n - 1] === recentSigs[n - 3] && recentSigs[n - 3] === recentSigs[n - 5] && recentSigs[n - 2] === recentSigs[n - 4];
-
-          if (isCycle1 || isCycle2) {
-            cycleWarnings += 1;
-            if (cycleWarnings >= 2) {
-              session.uiLog.push({ type: 'system', text: 'Ciclo repetitivo de ferramentas interrompido automaticamente.' });
-              await saveSession(session);
-              break;
-            }
-            forceFullEffort = true;
-            sendSse(res, 'status', { text: 'Ciclo repetitivo detectado — forçando nova estratégia...' });
-            session.messages.push({
-              role: 'user',
-              content: 'ALERT: You are stuck repeating the exact same failing tool cycle. Stop repeating it. Diagnose the root cause with a different command/read_file, or summarize what is failing.',
-            });
-          }
-          await saveSession(session);
-        }
-        const activity = {
-          totalMs: Math.round(performance.now() - taskStart),
-          llmMs: Math.round(llmTotalMs),
-          toolsMs: Math.round(toolsTotalMs),
-          steps: stepCount,
-          toolCount,
-        };
-        session.uiLog.push({ type: 'activity', ...activity });
-        await saveSession(session);
-        sendSse(res, 'done', { sessionId, title: session.title, promptTokens: session.promptTokens, activity });
-      } catch (err) {
-        if (!ctrl.signal.aborted) {
-          session.uiLog.push({ type: 'system', text: `Erro: ${err.message}` });
-          await saveSession(session).catch(() => {});
-          sendSse(res, 'error', { message: err.message });
-        }
+        await runAgentTask({
+          session,
+          userPrompt,
+          images,
+          reasoningEffort,
+          onEvent: (ev, data) => sendSse(res, ev, data),
+        });
+      } catch {
+        // Error event already sent via onEvent('error', ...)
       } finally {
-        activeRuns.delete(sessionId);
         if (!res.writableEnded && !res.destroyed) res.end();
       }
       return;
@@ -1378,4 +1442,5 @@ server.on('upgrade', (req, socket) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`BlackInk Studio listening on http://${HOST}:${PORT} (workspace: ${WORKSPACE_ROOT}, llm: ${INGINE_URL})`);
+  telegramBridge.start();
 });

@@ -67,6 +67,24 @@
         <input type="file" id="fileUploadInput" multiple class="hidden" />
       </div>
       <div class="file-tree" id="fileTree"></div>
+
+      <div class="telegram-panel border-top" id="telegramPanel">
+        <div class="panel-header">
+          <span>Telegram Bot</span>
+          <button class="icon-btn" id="tgConfigBtn" title="Configurar bot do Telegram">⚙</button>
+        </div>
+        <div class="telegram-body">
+          <div class="tg-status-row">
+            <span class="tg-dot" id="tgDot"></span>
+            <span class="tg-bot-name" id="tgBotLabel">Não configurado</span>
+          </div>
+          <div class="tg-sub" id="tgSubLabel">Configure o token do @BotFather</div>
+          <div class="tg-actions">
+            <button type="button" class="btn-subtle tg-btn" id="tgToggleBtn">Configurar</button>
+            <button type="button" class="btn-subtle tg-btn hidden" id="tgPairBtn" title="Abre 2 min para capturar seu Chat ID ao enviar /start">Parear</button>
+          </div>
+        </div>
+      </div>
     </aside>
 
     <!-- Center Chat -->
@@ -193,6 +211,27 @@
       <div class="modal-actions">
         <button type="button" class="btn-subtle" id="uiModalCancel">Cancelar</button>
         <button type="button" class="btn-send" id="uiModalConfirm">Confirmar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="tgModalBackdrop">
+    <div class="modal-card tg-modal-card" role="dialog" aria-modal="true">
+      <div class="modal-title">Configurar Bot do Telegram</div>
+      <div class="modal-msg">Controle o BlackInk Studio direto do celular (texto, fotos para referência, deploy e geração de imagem). Credenciais salvas fora do Git em <code>~/.config/ingine/telegram.json</code>.</div>
+      <label class="tg-field-label" for="tgTokenInput">Token do @BotFather</label>
+      <input type="password" class="modal-input" id="tgTokenInput" placeholder="123456789:AAH..." autocomplete="off" />
+      <label class="tg-field-label" for="tgChatsInput">Chat IDs autorizados (separados por vírgula — opcional se usar Parear)</label>
+      <input type="text" class="modal-input" id="tgChatsInput" placeholder="Ex.: 123456789" autocomplete="off" />
+      <label class="tg-check-row">
+        <input type="checkbox" id="tgEnabledCheck" checked />
+        <span>Ativar bot agora</span>
+      </label>
+      <div class="tg-modal-feedback hidden" id="tgModalFeedback"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-subtle" id="tgModalCancel">Fechar</button>
+        <button type="button" class="btn-subtle" id="tgModalPairBtn" title="Salva e libera 2 minutos para parear enviando /start">Salvar e Parear</button>
+        <button type="button" class="btn-send" id="tgModalSave">Salvar</button>
       </div>
     </div>
   </div>

@@ -1427,10 +1427,140 @@ $('termScreen').onpaste = (e) => {
   if (txt) sendTermInput(txt);
 };
 
+// Telegram Bot sidebar widget & config modal
+let tgStatus = null;
+
+function renderTelegramWidget(st) {
+  tgStatus = st;
+  const dot = $('tgDot');
+  const label = $('tgBotLabel');
+  const sub = $('tgSubLabel');
+  const toggleBtn = $('tgToggleBtn');
+  const pairBtn = $('tgPairBtn');
+
+  dot.className = 'tg-dot';
+  if (!st || !st.hasToken) {
+    label.textContent = 'Não configurado';
+    sub.textContent = 'Cole o token do @BotFather';
+    toggleBtn.textContent = 'Configurar';
+    pairBtn.classList.add('hidden');
+    return;
+  }
+
+  const botName = st.botUsername ? `@${st.botUsername}` : 'Bot configurado';
+  label.textContent = botName;
+  pairBtn.classList.remove('hidden');
+
+  if (st.lastError && st.enabled) {
+    dot.classList.add('err');
+    sub.textContent = `Erro: ${st.lastError.slice(0, 60)}`;
+    toggleBtn.textContent = 'Pausar';
+  } else if (st.pairingActive && st.enabled) {
+    dot.classList.add('pairing');
+    sub.textContent = 'Envie /start no bot agora...';
+    toggleBtn.textContent = 'Pausar';
+  } else if (st.enabled && st.connected) {
+    dot.classList.add('on');
+    const n = (st.allowedChatIds || []).length;
+    sub.textContent = n ? `Online · ${n} chat(s) autorizado(s)` : 'Online · envie /start p/ parear';
+    toggleBtn.textContent = 'Pausar';
+  } else if (st.enabled) {
+    dot.classList.add('pairing');
+    sub.textContent = 'Conectando ao Telegram...';
+    toggleBtn.textContent = 'Pausar';
+  } else {
+    sub.textContent = 'Pausado';
+    toggleBtn.textContent = 'Ligar';
+  }
+}
+
+async function refreshTelegramStatus() {
+  try {
+    const st = await api('/api/telegram/status');
+    renderTelegramWidget(st);
+  } catch { }
+}
+
+function openTelegramModal() {
+  $('tgTokenInput').value = '';
+  $('tgTokenInput').placeholder = tgStatus?.hasToken
+    ? '(token salvo — deixe vazio para manter)'
+    : '123456789:AAH...';
+  $('tgChatsInput').value = (tgStatus?.allowedChatIds || []).join(', ');
+  $('tgEnabledCheck').checked = tgStatus?.hasToken ? Boolean(tgStatus.enabled) : true;
+  $('tgModalFeedback').classList.add('hidden');
+  $('tgModalBackdrop').classList.remove('hidden');
+}
+
+function closeTelegramModal() {
+  $('tgModalBackdrop').classList.add('hidden');
+}
+
+async function saveTelegramModal(startPairing = false) {
+  const fb = $('tgModalFeedback');
+  fb.className = 'tg-modal-feedback';
+  fb.textContent = 'Salvando e validando...';
+  fb.classList.remove('hidden');
+
+  const payload = {
+    allowedChatIds: $('tgChatsInput').value,
+    enabled: startPairing ? true : $('tgEnabledCheck').checked,
+    startPairing,
+  };
+  const tok = $('tgTokenInput').value.trim();
+  if (tok) payload.botToken = tok;
+
+  const res = await api('/api/telegram/config', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (res.status) renderTelegramWidget(res.status);
+  if (!res.ok) {
+    fb.classList.add('err');
+    fb.textContent = res.error || 'Falha ao salvar configuração.';
+    return;
+  }
+  fb.textContent = startPairing
+    ? `✓ Conectado (@${res.status?.botUsername || 'bot'})! Envie /start no Telegram nos próximos 2 min para parear.`
+    : `✓ Salvo! Bot ${res.status?.enabled ? 'ativado' : 'pausado'} (@${res.status?.botUsername || 'configurado'}).`;
+  setTimeout(() => refreshTelegramStatus(), 800);
+}
+
+$('tgConfigBtn').onclick = openTelegramModal;
+$('tgModalCancel').onclick = closeTelegramModal;
+$('tgModalBackdrop').onclick = (e) => {
+  if (e.target === $('tgModalBackdrop')) closeTelegramModal();
+};
+$('tgModalSave').onclick = () => saveTelegramModal(false);
+$('tgModalPairBtn').onclick = () => saveTelegramModal(true);
+
+$('tgToggleBtn').onclick = async () => {
+  if (!tgStatus || !tgStatus.hasToken) {
+    openTelegramModal();
+    return;
+  }
+  const res = await api('/api/telegram/config', {
+    method: 'POST',
+    body: JSON.stringify({ enabled: !tgStatus.enabled }),
+  });
+  if (res.status) renderTelegramWidget(res.status);
+  setTimeout(() => refreshTelegramStatus(), 800);
+};
+
+$('tgPairBtn').onclick = async () => {
+  const res = await api('/api/telegram/config', {
+    method: 'POST',
+    body: JSON.stringify({ enabled: true, startPairing: true }),
+  });
+  if (res.status) renderTelegramWidget(res.status);
+};
+
 // Init
 bindQuickChips();
 refreshHealth();
+refreshTelegramStatus();
 loadProjects().then(loadTree);
 loadSessions();
 scanPorts();
 setInterval(refreshHealth, 15000);
+setInterval(refreshTelegramStatus, 15000);
