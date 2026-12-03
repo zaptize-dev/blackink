@@ -17,8 +17,6 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-os.environ.setdefault("NUMBA_CACHE_DIR", "/tmp/blackink-numba-cache")
-
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "ingine" / "image-gen.json"
 LOCK_PATH = Path("/tmp/blackink-gen-image.lock")
 
@@ -274,23 +272,26 @@ def _run_sd_cli(
         raise RuntimeError(f"Image generation failed with exit code {proc.returncode}")
 
 
-def _remove_background(image_path: Path) -> None:
-    Path(os.environ["NUMBA_CACHE_DIR"]).mkdir(parents=True, exist_ok=True)
-    from PIL import Image
-    from rembg import new_session, remove
-
-    with Image.open(image_path) as img:
-        rgba = img.convert("RGBA")
-    session = new_session("u2net")
-    cutout = remove(rgba, session=session, post_process_mask=True)
-    cutout.save(image_path)
+def _clean_alpha(img):
+    """Strip redundant opaque alpha or snap tiny VAE alpha noise (<=4 -> 0, >=252 -> 255)."""
+    if "A" not in img.getbands():
+        return img
+    rgba = img.convert("RGBA")
+    alpha = rgba.getchannel("A")
+    a_min, _ = alpha.getextrema()
+    if a_min >= 250:
+        return rgba.convert("RGB")
+    lut = [0 if i <= 4 else (255 if i >= 252 else i) for i in range(256)]
+    rgba.putalpha(alpha.point(lut))
+    return rgba
 
 
 def _compress_image(image_path: Path, quality: int = 85, quantize_png: bool = False) -> None:
     from PIL import Image
 
     ext = image_path.suffix.lower()
-    with Image.open(image_path) as img:
+    with Image.open(image_path) as raw_img:
+        img = _clean_alpha(raw_img)
         if ext == ".webp":
             out_img = img.convert("RGBA") if "A" in img.getbands() else img.convert("RGB")
             out_img.save(image_path, format="WEBP", quality=quality, method=6)
@@ -314,17 +315,12 @@ def _prepare_prompts(prompt: str, negative_prompt: str, transparent: bool) -> tu
     eff_prompt = prompt.strip()
     eff_neg = negative_prompt
     if transparent:
-        eff_prompt = re.sub(
-            r"\b(?:with\s+)?(?:a\s+)?(?:transparent|no|clear|blank|isolated|plain|solid|white)\s+background\b",
-            "",
-            eff_prompt,
-            flags=re.IGNORECASE,
-        ).strip(" ,.")
-        eff_prompt = (
-            f"{eff_prompt}, centered single subject isolated on a plain solid white studio background, "
-            "no scenery, no shadows, clean sharp edges"
-        )
-        extra_neg = "scenery, landscape, trees, floor, ground, room, clutter, busy background, drop shadow"
+        if not re.search(r"\btransparent\s+background\b", eff_prompt, flags=re.IGNORECASE):
+            eff_prompt = (
+                f"{eff_prompt}, centered single subject isolated on a transparent background, "
+                "no backdrop, clean sharp edges"
+            )
+        extra_neg = "scenery, landscape, room, clutter, busy background, solid background"
         eff_neg = f"{eff_neg}, {extra_neg}".strip(" ,")
     return eff_prompt, eff_neg
 
@@ -380,8 +376,6 @@ def generate_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
                 _run_sana_sprint(
                     cfg, job["prompt"], job["width"], job["height"], job["steps"], job["guidance"], job["seed"], job["out_path"]
                 )
-                if job["transparent"]:
-                    _remove_background(job["out_path"])
                 if job["out_path"].is_file():
                     _compress_image(job["out_path"], quality=job["quality"], quantize_png=job["compress"])
         elif backend == "sd-cli":
@@ -409,10 +403,8 @@ def generate_batch(items: list[dict[str, Any]]) -> dict[str, Any]:
                     _, argv, port = saved_ingine
                     _launch_ingine_serve(argv, used_systemd=used_systemd)
                     ingine_launched = True
-            # Overlap CPU background removal & compression with GPU language-service reload.
+            # Overlap CPU output compression & alpha cleanup with GPU language-service reload.
             for job in prepared:
-                if job["transparent"] and job["out_path"].is_file():
-                    _remove_background(job["out_path"])
                 if job["out_path"].is_file():
                     _compress_image(job["out_path"], quality=job["quality"], quantize_png=job["compress"])
             if ingine_launched and saved_ingine is not None:
@@ -501,7 +493,7 @@ def main() -> int:
     parser.add_argument(
         "--transparent",
         action="store_true",
-        help="Remove background and save with alpha transparency (.png or .webp)",
+        help="Generate directly with native RGBA alpha transparency (.png or .webp)",
     )
     parser.add_argument("--quality", type=int, default=85, help="WebP/JPEG compression quality (1-100, default: 85)")
     parser.add_argument(
