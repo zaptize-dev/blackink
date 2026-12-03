@@ -37,6 +37,11 @@ function needsFrontendSkill(promptText, session) {
   return /\b(site|website|landing|page|página|pagina|html|css|ui|ux|design|layout|portal|dashboard|frontend|web|app|loja|portf[oó]lio)\b/i.test(s);
 }
 
+function needsDeploySkill(promptText) {
+  const s = String(promptText || '').toLowerCase();
+  return /\b(deploy|coolify|publicar|subir|produ[cç][aã]o|github|reposit[oó]rio|redeploy|atualizar.*(site|app|produ[cç][aã]o|coolify)|git\s+push)\b/i.test(s);
+}
+
 function loadStudioConfig() {
   try {
     return JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
@@ -259,9 +264,9 @@ function runShell(command, cwd, timeoutMs = 30000) {
       child.stderr.destroy();
       resolve({ exitCode: code ?? -1, timedOut, stdout, stderr });
     };
-    const isMediaGen = /\b(gen_svg_animated|gen-image)\b/.test(command);
+    const isLongCmd = /\b(gen_svg_animated|gen-image|blackink-deploy)\b/.test(command);
     const effectiveTimeout = Math.min(
-      Math.max(timeoutMs || (isMediaGen ? 300000 : 30000), isMediaGen ? 300000 : 1000),
+      Math.max(timeoutMs || (isLongCmd ? 300000 : 30000), isLongCmd ? 300000 : 1000),
       300000,
     );
     const timer = setTimeout(() => {
@@ -339,7 +344,7 @@ async function executeTool(name, args, projectDir) {
   }
 }
 
-function buildSystemPrompt(projectDir, includeFrontendSkill = false) {
+function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDeploySkill = false) {
   const base = [
     'You are BlackInk Studio, a fast, pragmatic software engineering agent.',
     `Active project directory (STRICTLY ISOLATED): ${projectDir}`,
@@ -349,14 +354,21 @@ function buildSystemPrompt(projectDir, includeFrontendSkill = false) {
     '- Inspect existing files in this project with list_dir/read_file before editing.',
     '- Surgical file edits: use write_file for brand-new files and edit_file for targeted changes to existing files. Write complete, well-structured files without artificial line limits, and organize web/app projects into separate clean files (e.g., index.html, styles.css, app.js, or modular source files) instead of cramming everything into one file.',
     `- Preview & access link: pick an unused TCP port in 4100-4999 (check with ss -ltn), bind the server to 0.0.0.0, detach it cleanly (nohup setsid <cmd> >/tmp/preview-<PORT>.log 2>&1 </dev/null &), verify it is listening, and ALWAYS report the LAN URL http://${LAN_IP}:<PORT>/ (never 127.0.0.1 or localhost).`,
-    '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos or realistic hero banners, use ~/.local/bin/gen-image in the foreground (never background it; width/height MUST be multiples of 32 like 512x512, 768x512, 1024x576; use --batch via stdin for 2+ images). For bespoke 2D animated vector illustrations (STRICTLY ONLY for full-body head-to-toe characters or brand mascots with 2-3 small floating domain symbols — NEVER for photos, standalone objects, UI mockups, ERP/app/phone screens, dashboards, or flowcharts, which MUST be built as real HTML+Tailwind+Lucide components), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/hero.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
-    '- Pre-installed tools (never reinstall): headless browser testing is at ~/.local/bin/pw-python (Playwright + Chromium; never install Playwright/Chrome). Also available: ~/.local/bin/uv, node, npm, python3, jq, git, curl.',
-    '- Deploy-ready structure: when asked to prepare for Git / Coolify / Docker, include a clean Dockerfile (or docker-compose.yml) and .gitignore inside the project folder.',
+    '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos or realistic hero banners, use ~/.local/bin/gen-image in the foreground (never background it; width/height MUST be multiples of 32 like 512x512, 768x512, 1024x576; use --batch via stdin for 2+ images). For optional 2D animated vector characters or brand mascots (ONLY when requested or fitting the brand — never mandatory on every hero, and NEVER for photos, UI mockups, ERP/app/phone screens, dashboards, or flowcharts), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/mascot.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
+    '- Pre-installed tools (never reinstall): headless browser testing is at ~/.local/bin/pw-python (Playwright + Chromium; never install Playwright/Chrome). Also available: ~/.local/bin/blackink-deploy (one-command GitHub + Coolify deploy/update), ~/.local/bin/uv, node, npm, python3, jq, git, curl.',
+    '- GitHub & Coolify deploy: ALWAYS use ~/.local/bin/blackink-deploy (`up`, `update -m "..."`, `status`) instead of manual Coolify API curl calls; include a clean Dockerfile and .gitignore inside the project folder.',
     '- Be concise and verify your work before reporting done.',
   ].join('\n');
-  if (!includeFrontendSkill) return base;
-  const skill = loadSkill('frontend-design');
-  return skill ? `${base}\n\n${skill}` : base;
+  const parts = [base];
+  if (includeFrontendSkill) {
+    const skill = loadSkill('frontend-design');
+    if (skill) parts.push(skill);
+  }
+  if (includeDeploySkill) {
+    const skill = loadSkill('coolify-deploy');
+    if (skill) parts.push(skill);
+  }
+  return parts.join('\n\n');
 }
 
 async function createUniqueProjectForPrompt(promptText) {
@@ -899,10 +911,14 @@ const server = http.createServer(async (req, res) => {
         }
 
         const useFrontendSkill = needsFrontendSkill(userPrompt, session);
+        const useDeploySkill = needsDeploySkill(userPrompt);
         if (useFrontendSkill) {
           sendSse(res, 'status', { text: '✦ Skill frontend-design ativada' });
         }
-        const systemPrompt = buildSystemPrompt(projectDir, useFrontendSkill);
+        if (useDeploySkill) {
+          sendSse(res, 'status', { text: '✦ Skill coolify-deploy ativada' });
+        }
+        const systemPrompt = buildSystemPrompt(projectDir, useFrontendSkill, useDeploySkill);
         const recentSigs = [];
         let cycleWarnings = 0;
         let forceFullEffort = false;
