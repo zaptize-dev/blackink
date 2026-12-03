@@ -212,7 +212,10 @@ function sendJson(res, status, data) {
 }
 
 function sendSse(res, event, data) {
-  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  if (!res || res.writableEnded || res.destroyed) return;
+  try {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  } catch { }
 }
 
 async function listTree(dir, baseDir) {
@@ -823,7 +826,16 @@ const server = http.createServer(async (req, res) => {
       for (const f of files) {
         try {
           const s = JSON.parse(await fsp.readFile(path.join(SESSIONS_DIR, f), 'utf8'));
-          sessions.push({ id: s.id, title: s.title, project: s.project, updatedAt: s.updatedAt, promptTokens: s.promptTokens || 0 });
+          const run = activeRuns.get(s.id);
+          sessions.push({
+            id: s.id,
+            title: s.title,
+            project: s.project,
+            updatedAt: s.updatedAt,
+            promptTokens: s.promptTokens || 0,
+            running: Boolean(run),
+            runStatus: run ? run.status : null,
+          });
         } catch { }
       }
       sessions.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
@@ -851,9 +863,17 @@ const server = http.createServer(async (req, res) => {
     if (sessMatch && req.method === 'GET') {
       const session = await loadSession(sessMatch[1]);
       if (!session) return sendJson(res, 404, { error: 'Session not found' });
-      return sendJson(res, 200, { session });
+      const run = activeRuns.get(sessMatch[1]);
+      return sendJson(res, 200, {
+        session,
+        running: Boolean(run),
+        runStatus: run ? run.status : null,
+        runStep: run ? run.step : 0,
+      });
     }
     if (sessMatch && req.method === 'DELETE') {
+      const run = activeRuns.get(sessMatch[1]);
+      if (run?.ctrl) run.ctrl.abort();
       await fsp.rm(safeResolve(SESSIONS_DIR, `${sessMatch[1]}.json`), { force: true });
       return sendJson(res, 200, { ok: true });
     }
@@ -871,8 +891,8 @@ const server = http.createServer(async (req, res) => {
 
     const stopMatch = p.match(/^\/api\/sessions\/([a-zA-Z0-9_-]+)\/stop$/);
     if (stopMatch && req.method === 'POST') {
-      const ctrl = activeRuns.get(stopMatch[1]);
-      if (ctrl) ctrl.abort();
+      const run = activeRuns.get(stopMatch[1]);
+      if (run?.ctrl) run.ctrl.abort();
       return sendJson(res, 200, { ok: true });
     }
 
@@ -925,6 +945,10 @@ const server = http.createServer(async (req, res) => {
       });
       await saveSession(session);
 
+      if (activeRuns.has(sessionId)) {
+        return sendJson(res, 409, { error: 'Esta sessão já está trabalhando em segundo plano.' });
+      }
+
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
@@ -937,10 +961,10 @@ const server = http.createServer(async (req, res) => {
       }
 
       const ctrl = new AbortController();
-      activeRuns.set(sessionId, ctrl);
-      res.on('close', () => {
-        if (!res.writableEnded) ctrl.abort();
-      });
+      const runState = { ctrl, status: 'Iniciando...', step: 0, startedAt: Date.now() };
+      activeRuns.set(sessionId, runState);
+      // Do NOT abort when client disconnects (closing tab or turning off PC):
+      // agent continues in the background, saves every step to disk, and only stops via /stop.
 
       const taskStart = performance.now();
       let llmTotalMs = 0;
@@ -977,6 +1001,8 @@ const server = http.createServer(async (req, res) => {
             session.uiLog.push({ type: 'system', text: 'Compactação automática executada.' });
           }
           stepCount = step + 1;
+          runState.step = stepCount;
+          runState.status = `Pensando (passo ${stepCount})...`;
           sendSse(res, 'turn_start', { step });
 
           const stepEffort = reasoningEffort;
@@ -1036,6 +1062,8 @@ const server = http.createServer(async (req, res) => {
             sendSse(res, 'tool_start', { id: tc.id, name: tc.function.name, args: parsedArgs });
             return { tc, parsedArgs };
           });
+          const toolNames = parsedCalls.map((c) => c.tc.function.name).join(', ');
+          runState.status = `Executando ${toolNames} (passo ${stepCount})...`;
 
           const results = await Promise.all(parsedCalls.map(async ({ tc, parsedArgs }) => {
             const tTool0 = performance.now();
@@ -1101,11 +1129,13 @@ const server = http.createServer(async (req, res) => {
         sendSse(res, 'done', { sessionId, title: session.title, promptTokens: session.promptTokens, activity });
       } catch (err) {
         if (!ctrl.signal.aborted) {
+          session.uiLog.push({ type: 'system', text: `Erro: ${err.message}` });
+          await saveSession(session).catch(() => {});
           sendSse(res, 'error', { message: err.message });
         }
       } finally {
         activeRuns.delete(sessionId);
-        res.end();
+        if (!res.writableEnded && !res.destroyed) res.end();
       }
       return;
     }

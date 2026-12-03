@@ -441,13 +441,89 @@ async function saveActiveFile() {
   $('activeFileLabel').textContent = state.activeFile;
 }
 
+let bgWatchTimer = null;
+let bgLastLogLen = -1;
+let sessionsPollTimer = null;
+
+function stopBgWatch() {
+  if (bgWatchTimer) {
+    clearInterval(bgWatchTimer);
+    bgWatchTimer = null;
+  }
+  bgLastLogLen = -1;
+  state.bgRunning = false;
+  const old = $('bgWorkingBanner');
+  if (old) old.remove();
+}
+
+function renderBgWorkingBanner(statusMsg) {
+  const existing = $('bgWorkingBanner');
+  const label = statusMsg || 'Trabalhando em segundo plano no servidor...';
+  if (existing) {
+    const txt = existing.querySelector('.bg-working-text');
+    if (txt) txt.textContent = label;
+    return;
+  }
+  const banner = document.createElement('div');
+  banner.className = 'bg-working-banner';
+  banner.id = 'bgWorkingBanner';
+  banner.innerHTML = `<span class="session-running-dot"></span><div><div class="bg-working-text"></div><div class="bg-working-sub">Executando no servidor · você pode fechar a aba e voltar depois</div></div>`;
+  banner.querySelector('.bg-working-text').textContent = label;
+  $('chatMessages').appendChild(banner);
+  scrollChat();
+}
+
+function startBgWatch(sessionId, initialLogLen, initialStatus) {
+  stopBgWatch();
+  state.bgRunning = true;
+  bgLastLogLen = initialLogLen;
+  $('sendBtn').classList.add('hidden');
+  $('stopBtn').classList.remove('hidden');
+  $('statusText').textContent = initialStatus || 'Trabalhando em segundo plano...';
+  renderBgWorkingBanner(initialStatus);
+
+  bgWatchTimer = setInterval(async () => {
+    if (state.sessionId !== sessionId || state.running) {
+      stopBgWatch();
+      return;
+    }
+    try {
+      const data = await api(`/api/sessions/${sessionId}`);
+      if (!data.session) return;
+      const log = data.session.uiLog || [];
+      updateContextPill(data.session.promptTokens || 0);
+      if (log.length !== bgLastLogLen) {
+        bgLastLogLen = log.length;
+        renderSessionLog(log);
+        loadTree();
+      }
+      if (data.running) {
+        const msg = data.runStatus || 'Trabalhando em segundo plano...';
+        $('statusText').textContent = msg;
+        renderBgWorkingBanner(msg);
+      } else {
+        stopBgWatch();
+        $('sendBtn').classList.remove('hidden');
+        $('stopBtn').classList.add('hidden');
+        $('statusText').textContent = 'Pronto';
+        loadSessions();
+        loadTree();
+      }
+    } catch { }
+  }, 2000);
+}
+
 async function loadSessions() {
   const data = await api('/api/sessions');
   const list = $('sessionsList');
   list.innerHTML = '';
+  let anyRunning = false;
   for (const s of data.sessions || []) {
+    const isWorking = Boolean(s.running) || (state.running && state.streamingSessionId === s.id);
+    if (isWorking) anyRunning = true;
     const item = document.createElement('div');
-    item.className = 'session-item' + (s.id === state.sessionId ? ' active' : '');
+    item.className = 'session-item' + (s.id === state.sessionId ? ' active' : '') + (isWorking ? ' running' : '');
+    if (isWorking) item.title = s.runStatus || 'Trabalhando em segundo plano...';
     const title = document.createElement('span');
     title.className = 'session-title';
     title.textContent = s.title || s.id;
@@ -459,13 +535,27 @@ async function loadSessions() {
       e.stopPropagation();
       await api(`/api/sessions/${s.id}`, { method: 'DELETE' });
       if (state.sessionId === s.id) {
+        stopBgWatch();
         state.sessionId = null;
         renderSessionLog([]);
       }
       loadSessions();
     };
-    item.append(title, del);
+    if (isWorking) {
+      const dot = document.createElement('span');
+      dot.className = 'session-running-dot';
+      dot.title = s.runStatus || 'Trabalhando...';
+      item.append(dot, title, del);
+    } else {
+      item.append(title, del);
+    }
     list.appendChild(item);
+  }
+  if (anyRunning && !sessionsPollTimer) {
+    sessionsPollTimer = setInterval(() => loadSessions(), 3500);
+  } else if (!anyRunning && sessionsPollTimer) {
+    clearInterval(sessionsPollTimer);
+    sessionsPollTimer = null;
   }
   if (!state.sessionId && data.sessions?.length) {
     selectSession(data.sessions[0].id);
@@ -473,6 +563,7 @@ async function loadSessions() {
 }
 
 async function createSession() {
+  stopBgWatch();
   const data = await api('/api/sessions', {
     method: 'POST',
     body: JSON.stringify({ project: state.project, title: 'Nova sessão' }),
@@ -480,10 +571,16 @@ async function createSession() {
   state.sessionId = data.session.id;
   renderSessionLog([]);
   updateContextPill(0);
+  if (!state.running) {
+    $('sendBtn').classList.remove('hidden');
+    $('stopBtn').classList.add('hidden');
+    $('statusText').textContent = 'Pronto';
+  }
   await loadSessions();
 }
 
 async function selectSession(id) {
+  stopBgWatch();
   const data = await api(`/api/sessions/${id}`);
   if (!data.session) return;
   state.sessionId = id;
@@ -493,7 +590,15 @@ async function selectSession(id) {
     loadTree();
   }
   updateContextPill(data.session.promptTokens || 0);
-  renderSessionLog(data.session.uiLog || []);
+  const log = data.session.uiLog || [];
+  renderSessionLog(log);
+  if (data.running && !(state.running && state.streamingSessionId === id)) {
+    startBgWatch(id, log.length, data.runStatus);
+  } else if (!state.running) {
+    $('sendBtn').classList.remove('hidden');
+    $('stopBtn').classList.add('hidden');
+    $('statusText').textContent = 'Pronto';
+  }
   loadSessions();
 }
 
@@ -715,8 +820,9 @@ function renderSessionLog(log) {
 async function sendPrompt(text) {
   const prompt = text.trim();
   const attachedImages = state.pendingImages.slice();
-  if ((!prompt && !attachedImages.length) || state.running) return;
+  if ((!prompt && !attachedImages.length) || state.running || state.bgRunning) return;
   if (!state.sessionId) await createSession();
+  stopBgWatch();
 
   state.pendingImages = [];
   renderPendingImages();
@@ -731,9 +837,11 @@ async function sendPrompt(text) {
   scrollChat();
 
   state.running = true;
+  state.streamingSessionId = state.sessionId;
   $('sendBtn').classList.add('hidden');
   $('stopBtn').classList.remove('hidden');
   $('statusText').textContent = 'Conectando...';
+  loadSessions();
   const taskT0 = performance.now();
   const taskTimer = setInterval(() => {
     $('taskTimePill').textContent = `⏱ ${((performance.now() - taskT0) / 1000).toFixed(1)}s`;
@@ -880,9 +988,11 @@ async function sendPrompt(text) {
   } finally {
     clearInterval(taskTimer);
     state.running = false;
+    state.streamingSessionId = null;
     $('sendBtn').classList.remove('hidden');
     $('stopBtn').classList.add('hidden');
     $('statusText').textContent = 'Pronto';
+    loadSessions();
   }
 }
 
