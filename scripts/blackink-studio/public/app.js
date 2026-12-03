@@ -213,6 +213,7 @@ async function loadTree() {
           $('activeFileLabel').textContent = 'Nenhum arquivo';
           $('codeEditor').value = '';
           $('imageViewer').classList.add('hidden');
+          $('unsupportedViewer').classList.add('hidden');
           $('editorWrap').classList.remove('hidden');
           updateLineNumbers();
         }
@@ -245,7 +246,15 @@ async function loadTree() {
         };
         row.append(label, up, del);
       } else {
-        row.append(label, del);
+        const dl = document.createElement('button');
+        dl.className = 'tree-del';
+        dl.title = `Baixar "${n.name}"`;
+        dl.textContent = '↓';
+        dl.onclick = (e) => {
+          e.stopPropagation();
+          triggerDownload(n.path);
+        };
+        row.append(label, dl, del);
       }
       box.appendChild(row);
       if (n.type === 'dir' && n.children) renderNodes(n.children, depth + 1);
@@ -255,6 +264,53 @@ async function loadTree() {
 }
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.ico']);
+const BINARY_EXTS = new Set([
+  '.pdf', '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar',
+  '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.mp3', '.mp4', '.wav', '.ogg', '.webm', '.mov', '.avi', '.mkv',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.iso',
+  '.sqlite', '.sqlite3', '.db', '.wasm', '.pyc', '.class', '.jar',
+  '.gguf', '.safetensors', '.onnx', '.pt', '.pth', '.ckpt',
+]);
+
+function getRawFileUrl(relPath, download = false) {
+  const base = `/api/fs/raw?project=${encodeURIComponent(state.project)}&path=${encodeURIComponent(relPath)}`;
+  return download ? `${base}&download=1` : `${base}&t=${Date.now()}`;
+}
+
+function triggerDownload(relPath) {
+  const a = document.createElement('a');
+  a.href = getRawFileUrl(relPath, true);
+  a.download = relPath.split('/').pop() || 'download';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function showUnsupportedFile(relPath, reason = 'binary', size = null) {
+  const name = relPath.split('/').pop() || relPath;
+  const sizeNote = size != null ? ` (${formatBytes(size)})` : '';
+  $('editorWrap').classList.add('hidden');
+  $('imageViewer').classList.add('hidden');
+  $('unsupportedViewer').classList.remove('hidden');
+  $('unsupportedTitle').textContent = name;
+  $('unsupportedDesc').textContent = reason === 'too_large'
+    ? `Este arquivo é muito grande${sizeNote} para ser aberto no editor de texto sem travar o navegador. Baixe-o para visualizar localmente.`
+    : `O editor não suporta visualizar este tipo de arquivo${sizeNote}. Você pode baixá-lo ou abrir em uma nova aba.`;
+  $('unsupportedDownloadBtn').href = getRawFileUrl(relPath, true);
+  $('unsupportedDownloadBtn').download = name;
+  $('unsupportedOpenRawBtn').href = getRawFileUrl(relPath, false);
+  switchTab('editor');
+  loadTree();
+}
 
 async function openFile(relPath) {
   const dotIdx = relPath.lastIndexOf('.');
@@ -265,11 +321,15 @@ async function openFile(relPath) {
   $('saveFileBtn').classList.add('hidden');
 
   if (IMAGE_EXTS.has(ext)) {
-    const rawUrl = `/api/fs/raw?project=${encodeURIComponent(state.project)}&path=${encodeURIComponent(relPath)}&t=${Date.now()}`;
+    const rawUrl = getRawFileUrl(relPath, false);
+    const dlUrl = getRawFileUrl(relPath, true);
     $('editorWrap').classList.add('hidden');
+    $('unsupportedViewer').classList.add('hidden');
     $('imageViewer').classList.remove('hidden');
     $('imageMetaText').textContent = 'Carregando...';
     $('imageOpenRaw').href = rawUrl;
+    $('imageDownloadBtn').href = dlUrl;
+    $('imageDownloadBtn').download = relPath.split('/').pop() || 'image';
     const img = $('imagePreviewEl');
     img.onload = () => {
       $('imageMetaText').textContent = `${relPath} · ${img.naturalWidth} × ${img.naturalHeight} px`;
@@ -283,10 +343,20 @@ async function openFile(relPath) {
     return;
   }
 
-  $('imageViewer').classList.add('hidden');
-  $('editorWrap').classList.remove('hidden');
+  if (BINARY_EXTS.has(ext)) {
+    showUnsupportedFile(relPath, 'binary');
+    return;
+  }
+
   const data = await api(`/api/fs/read?project=${encodeURIComponent(state.project)}&path=${encodeURIComponent(relPath)}`);
   if (data.error) return;
+  if (data.unsupported) {
+    showUnsupportedFile(relPath, data.reason || 'binary', data.size);
+    return;
+  }
+  $('imageViewer').classList.add('hidden');
+  $('unsupportedViewer').classList.add('hidden');
+  $('editorWrap').classList.remove('hidden');
   $('codeEditor').value = data.content || '';
   updateLineNumbers();
   syncEditorHighlight();

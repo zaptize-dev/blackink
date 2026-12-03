@@ -704,8 +704,46 @@ const server = http.createServer(async (req, res) => {
       const project = parsed.searchParams.get('project') || '.';
       const rel = parsed.searchParams.get('path') || '';
       const target = safeResolve(getProjectDir(project), rel);
+      const stat = await fsp.stat(target).catch(() => null);
+      if (!stat || !stat.isFile()) return sendJson(res, 404, { error: 'Not found' });
+      const ext = path.extname(target).toLowerCase();
+      const BINARY_EXTS = new Set([
+        '.pdf', '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar',
+        '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+        '.mp3', '.mp4', '.wav', '.ogg', '.webm', '.mov', '.avi', '.mkv',
+        '.woff', '.woff2', '.ttf', '.otf', '.eot',
+        '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.iso',
+        '.sqlite', '.sqlite3', '.db', '.wasm', '.pyc', '.class', '.jar',
+        '.gguf', '.safetensors', '.onnx', '.pt', '.pth', '.ckpt',
+      ]);
+      if (BINARY_EXTS.has(ext)) {
+        return sendJson(res, 200, { path: rel, unsupported: true, reason: 'binary', size: stat.size });
+      }
+      const MAX_EDITOR_BYTES = 2 * 1024 * 1024;
+      if (stat.size > MAX_EDITOR_BYTES) {
+        return sendJson(res, 200, { path: rel, unsupported: true, reason: 'too_large', size: stat.size });
+      }
+      const fh = await fsp.open(target, 'r');
+      try {
+        const probeLen = Math.min(stat.size, 8192);
+        const probe = Buffer.alloc(probeLen);
+        if (probeLen > 0) await fh.read(probe, 0, probeLen, 0);
+        let nonText = 0;
+        for (let i = 0; i < probeLen; i++) {
+          const b = probe[i];
+          if (b === 0) {
+            return sendJson(res, 200, { path: rel, unsupported: true, reason: 'binary', size: stat.size });
+          }
+          if (b < 7 || (b > 13 && b < 32)) nonText++;
+        }
+        if (probeLen > 0 && nonText / probeLen > 0.25) {
+          return sendJson(res, 200, { path: rel, unsupported: true, reason: 'binary', size: stat.size });
+        }
+      } finally {
+        await fh.close();
+      }
       const content = await fsp.readFile(target, 'utf8');
-      return sendJson(res, 200, { path: rel, content });
+      return sendJson(res, 200, { path: rel, content, size: stat.size });
     }
 
     if (p === '/api/fs/raw' && req.method === 'GET') {
@@ -715,10 +753,17 @@ const server = http.createServer(async (req, res) => {
       const stat = await fsp.stat(target).catch(() => null);
       if (!stat || !stat.isFile()) return sendJson(res, 404, { error: 'Not found' });
       const ext = path.extname(target).toLowerCase();
-      res.writeHead(200, {
-        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      const rawMime = ext === '.pdf' ? 'application/pdf' : (MIME_TYPES[ext] || 'application/octet-stream');
+      const headers = {
+        'Content-Type': rawMime,
+        'Content-Length': stat.size,
         'Cache-Control': 'no-store',
-      });
+      };
+      if (parsed.searchParams.get('download') === '1') {
+        const fname = path.basename(target).replace(/["\r\n]/g, '_');
+        headers['Content-Disposition'] = `attachment; filename="${fname}"; filename*=UTF-8''${encodeURIComponent(path.basename(target))}`;
+      }
+      res.writeHead(200, headers);
       return fs.createReadStream(target).pipe(res);
     }
 
