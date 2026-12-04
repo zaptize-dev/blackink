@@ -268,10 +268,13 @@ function runShell(command, cwd, timeoutMs = 30000) {
       child.stderr.destroy();
       resolve({ exitCode: code ?? -1, timedOut, stdout, stderr });
     };
+    const isBatchImg = /\bgen-image\b[\s\S]*--batch\b/.test(command);
     const isLongCmd = /\b(gen_svg_animated|gen-image|blackink-deploy)\b/.test(command);
+    const maxCap = isBatchImg ? 1800000 : (isLongCmd ? 360000 : 300000);
+    const defaultMs = isBatchImg ? 1800000 : (isLongCmd ? 360000 : 30000);
     const effectiveTimeout = Math.min(
-      Math.max(timeoutMs || (isLongCmd ? 300000 : 30000), isLongCmd ? 300000 : 1000),
-      300000,
+      Math.max(timeoutMs || defaultMs, isLongCmd ? defaultMs : 1000),
+      maxCap,
     );
     const timer = setTimeout(() => {
       timedOut = true;
@@ -358,7 +361,7 @@ function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDepl
     '- Inspect existing files in this project with list_dir/read_file before editing.',
     '- Surgical file edits: use write_file for brand-new files and edit_file for targeted changes to existing files. Write complete, well-structured files without artificial line limits, and organize web/app projects into separate clean files (e.g., index.html, styles.css, app.js, or modular source files) instead of cramming everything into one file.',
     `- Preview & access link: pick an unused TCP port in 4100-4999 (check with ss -ltn), bind the server to 0.0.0.0, detach it cleanly (nohup setsid <cmd> >/tmp/preview-<PORT>.log 2>&1 </dev/null &), verify it is listening, and ALWAYS report the LAN URL http://${LAN_IP}:<PORT>/ (never 127.0.0.1 or localhost).`,
-    '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos, hero banners, or editing/variations from a reference image, use ~/.local/bin/gen-image in the foreground (never background it; width/height MUST be multiples of 32 like 512x512, 768x512, 1024x576; pass --ref <path> one or more times for reference/editing images, --transparent for native RGBA alpha, and --batch via stdin for 2+ images). For optional 2D animated vector characters or brand mascots (ONLY when requested or fitting the brand — never mandatory on every hero, and NEVER for photos, UI mockups, ERP/app/phone screens, dashboards, or flowcharts), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/mascot.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
+    '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos, comic/book pages, hero banners, or editing/variations from a reference image, use ~/.local/bin/gen-image in the foreground (STRICTLY NEVER run gen-image in the background with nohup/& and NEVER write a shell loop calling gen-image one by one — because gen-image pauses the LLM GPU! For 2+ images, ALWAYS use a SINGLE foreground `~/.local/bin/gen-image --batch - <<\'EOF\' ... EOF` call so the GPU pauses only once; width/height MUST be multiples of 32 like 512x512, 768x1024, 1024x576; pass --ref <path> one or more times for reference/editing images and --transparent for native RGBA alpha). For optional 2D animated vector characters or brand mascots (ONLY when requested or fitting the brand — never mandatory on every hero, and NEVER for photos, UI mockups, ERP/app/phone screens, dashboards, or flowcharts), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/mascot.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
     '- Pre-installed tools (never reinstall): headless browser testing is at ~/.local/bin/pw-python (Playwright + Chromium; never install Playwright/Chrome). Also available: ~/.local/bin/blackink-deploy (one-command GitHub + Coolify deploy/update), ~/.local/bin/uv, node, npm, python3, jq, git, curl.',
     '- GitHub & Coolify deploy: ALWAYS use ~/.local/bin/blackink-deploy (`up`, `update -m "..."`, `status`) instead of manual Coolify API curl calls; include a clean Dockerfile and .gitignore inside the project folder.',
     '- Be concise and verify your work before reporting done.',
@@ -465,7 +468,21 @@ async function compactMessages(messages) {
   ];
 }
 
-async function streamModelTurn({ messages, reasoningEffort, signal, onDelta }) {
+async function isMediaGenRunning() {
+  try {
+    const entries = await fsp.readdir('/proc');
+    for (const name of entries) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const cmd = await fsp.readFile(`/proc/${name}/cmdline`, 'utf8');
+        if (/(?:sd-cli|gen_image\.py|gen_svg_animated\.py)/.test(cmd)) return true;
+      } catch { }
+    }
+  } catch { }
+  return false;
+}
+
+async function streamModelTurn({ messages, reasoningEffort, signal, onDelta, onStatus = () => {} }) {
   const t0 = performance.now();
   let firstTokenAt = null;
   let completionTokensApprox = 0;
@@ -491,7 +508,10 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta }) {
   });
 
   let resp;
-  for (let attempt = 0; attempt < 15; attempt++) {
+  let idleAttempts = 0;
+  let notifiedGpuWait = false;
+  const maxWaitDeadline = Date.now() + 30 * 60 * 1000;
+  while (true) {
     try {
       resp = await fetch(`${INGINE_URL}/v1/chat/completions`, {
         method: 'POST',
@@ -501,7 +521,18 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta }) {
       });
       break;
     } catch (err) {
-      if (turnCtrl.signal.aborted || attempt === 14) throw err;
+      if (turnCtrl.signal.aborted) throw err;
+      const mediaBusy = await isMediaGenRunning();
+      if (mediaBusy && Date.now() < maxWaitDeadline) {
+        if (!notifiedGpuWait) {
+          notifiedGpuWait = true;
+          onStatus('Aguardando geração de imagem liberar a GPU...');
+        }
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+      idleAttempts += 1;
+      if (idleAttempts >= 20) throw err;
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
@@ -726,6 +757,10 @@ async function runAgentTask({ session, userPrompt, images = [], reasoningEffort 
         reasoningEffort,
         signal: ctrl.signal,
         onDelta: (d) => onEvent('delta', d),
+        onStatus: (text) => {
+          runState.status = text;
+          onEvent('status', { text });
+        },
       });
       llmTotalMs += turn.metrics.totalMs;
 
