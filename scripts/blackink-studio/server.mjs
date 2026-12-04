@@ -235,8 +235,12 @@ async function listTree(dir, baseDir) {
   }));
 }
 
-function runShell(command, cwd, timeoutMs = 30000) {
+function runShell(command, cwd, timeoutMs = 30000, signal = undefined) {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ exitCode: -1, timedOut: false, aborted: true, stdout: '', stderr: '[Interrompido pelo usuário]' });
+      return;
+    }
     const home = process.env.HOME || '/home/zaptize';
     const child = spawn('bash', ['-lc', command], {
       cwd,
@@ -252,22 +256,34 @@ function runShell(command, cwd, timeoutMs = 30000) {
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let aborted = false;
     let settled = false;
     const cap = 24000;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      resolve({ exitCode: code ?? -1, timedOut, aborted, stdout, stderr });
+    };
+    const onAbort = () => {
+      aborted = true;
+      stderr += '\n[Interrompido pelo usuário]';
+      try { process.kill(-child.pid, 'SIGTERM'); } catch { }
+      setTimeout(() => {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { }
+      }, 2500);
+      finish(-1);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
     child.stdout.on('data', (d) => {
       if (stdout.length < cap) stdout += d.toString('utf8');
     });
     child.stderr.on('data', (d) => {
       if (stderr.length < cap) stderr += d.toString('utf8');
     });
-    const finish = (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      child.stdout.destroy();
-      child.stderr.destroy();
-      resolve({ exitCode: code ?? -1, timedOut, stdout, stderr });
-    };
     const isBatchImg = /\bgen-image\b[\s\S]*--batch\b/.test(command);
     const isLongCmd = /\b(gen_svg_animated|gen-image|blackink-deploy)\b/.test(command);
     const maxCap = isBatchImg ? 1800000 : (isLongCmd ? 360000 : 300000);
@@ -291,7 +307,7 @@ function runShell(command, cwd, timeoutMs = 30000) {
   });
 }
 
-async function executeTool(name, args, projectDir) {
+async function executeTool(name, args, projectDir, signal = undefined) {
   try {
     if (name === 'list_dir') {
       const target = safeResolve(projectDir, args?.path || '.');
@@ -330,7 +346,7 @@ async function executeTool(name, args, projectDir) {
       return `Updated ${args.path}`;
     }
     if (name === 'run_command') {
-      const r = await runShell(args.command, projectDir, args.timeout_ms);
+      const r = await runShell(args.command, projectDir, args.timeout_ms, signal);
       const parts = [];
       if (r.stdout) parts.push(r.stdout.trimEnd());
       if (r.stderr) parts.push(`[stderr]\n${r.stderr.trimEnd()}`);
@@ -818,10 +834,11 @@ async function runAgentTask({ session, userPrompt, images = [], reasoningEffort 
 
       const results = await Promise.all(parsedCalls.map(async ({ tc, parsedArgs }) => {
         const tTool0 = performance.now();
-        const output = await executeTool(tc.function.name, parsedArgs, projectDir);
+        const output = await executeTool(tc.function.name, parsedArgs, projectDir, ctrl.signal);
         const toolDurationMs = Math.round(performance.now() - tTool0);
         return { tc, parsedArgs, output, toolDurationMs };
       }));
+      if (ctrl.signal.aborted) break;
 
       for (const { tc, parsedArgs, output, toolDurationMs } of results) {
         toolsTotalMs += toolDurationMs;

@@ -1170,7 +1170,14 @@ $('compactBtn').onclick = async () => {
 };
 
 $('stopBtn').onclick = async () => {
-  if (state.sessionId) await api(`/api/sessions/${state.sessionId}/stop`, { method: 'POST' });
+  if (!state.sessionId) return;
+  $('stopBtn').disabled = true;
+  $('statusText').textContent = 'Parando...';
+  try {
+    await api(`/api/sessions/${state.sessionId}/stop`, { method: 'POST' });
+  } finally {
+    setTimeout(() => { $('stopBtn').disabled = false; }, 600);
+  }
 };
 
 $('composerForm').onsubmit = (e) => {
