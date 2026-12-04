@@ -175,6 +175,24 @@ const TOOLS_SPEC = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'view_image',
+      description: 'Visually inspect 1 to 4 local image files (.png, .jpg, .jpeg, .webp, .gif) inside the active project using your native pixel vision encoder. Use this to inspect generated images, comic/book pages, speech-bubble text, and Playwright screenshots.',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Single relative image path (e.g. "comic/p01.png")' },
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional list of up to 4 relative image paths to inspect together',
+          },
+        },
+      },
+    },
+  },
 ];
 
 function safeResolve(baseDir, relPath = '.') {
@@ -361,6 +379,38 @@ async function executeTool(name, args, projectDir, signal = undefined) {
       const r = await runShell(cmd, projectDir, 10000);
       return (r.stdout.trim() || '(no matches)').slice(0, 6000);
     }
+    if (name === 'view_image') {
+      const reqPaths = [];
+      if (Array.isArray(args?.paths)) {
+        for (const p of args.paths) if (typeof p === 'string' && p.trim()) reqPaths.push(p.trim());
+      }
+      if (typeof args?.path === 'string' && args.path.trim()) {
+        reqPaths.push(args.path.trim());
+      }
+      const uniquePaths = [...new Set(reqPaths)].slice(0, 4);
+      if (!uniquePaths.length) return 'Tool error (view_image): provide "path" or "paths".';
+      const imgMime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
+      const loaded = [];
+      const errors = [];
+      for (const rel of uniquePaths) {
+        try {
+          const target = safeResolve(projectDir, rel);
+          const stat = await fsp.stat(target);
+          if (!stat.isFile()) { errors.push(`${rel}: not a file`); continue; }
+          const ext = path.extname(target).toLowerCase();
+          const mime = imgMime[ext];
+          if (!mime) { errors.push(`${rel}: unsupported image format (${ext})`); continue; }
+          if (stat.size > 12 * 1024 * 1024) { errors.push(`${rel}: image too large (>12 MB)`); continue; }
+          const b64 = (await fsp.readFile(target)).toString('base64');
+          loaded.push({ path: rel, dataUrl: `data:${mime};base64,${b64}`, bytes: stat.size });
+        } catch (e) {
+          errors.push(`${rel}: ${e.message}`);
+        }
+      }
+      if (!loaded.length) return `Tool error (view_image): ${errors.join('; ')}`;
+      const summary = `Loaded ${loaded.length} image(s) into vision: ${loaded.map((x) => `${x.path} (${Math.round(x.bytes / 1024)} KB)`).join(', ')}` + (errors.length ? ` | Errors: ${errors.join('; ')}` : '');
+      return { text: summary, images: loaded };
+    }
     return `Unknown tool: ${name}`;
   } catch (err) {
     return `Tool error (${name}): ${err.message}`;
@@ -378,6 +428,7 @@ function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDepl
     '- Surgical file edits: use write_file for brand-new files and edit_file for targeted changes to existing files. Write complete, well-structured files without artificial line limits, and organize web/app projects into separate clean files (e.g., index.html, styles.css, app.js, or modular source files) instead of cramming everything into one file.',
     `- Preview & access link: pick an unused TCP port in 4100-4999 (check with ss -ltn), bind the server to 0.0.0.0, detach it cleanly (nohup setsid <cmd> >/tmp/preview-<PORT>.log 2>&1 </dev/null &), verify it is listening, and ALWAYS report the LAN URL http://${LAN_IP}:<PORT>/ (never 127.0.0.1 or localhost).`,
     '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos, comic/book pages, hero banners, or editing/variations from a reference image, use ~/.local/bin/gen-image in the foreground (STRICTLY NEVER run gen-image in the background with nohup/& and NEVER write a shell loop calling gen-image one by one — because gen-image pauses the LLM GPU! For 2+ images, ALWAYS use a SINGLE foreground `~/.local/bin/gen-image --batch - <<\'EOF\' ... EOF` call so the GPU pauses only once; width/height MUST be multiples of 32 like 512x512, 768x1024, 1024x576; pass --ref <path> one or more times for reference/editing images and --transparent for native RGBA alpha). For optional 2D animated vector characters or brand mascots (ONLY when requested or fitting the brand — never mandatory on every hero, and NEVER for photos, UI mockups, ERP/app/phone screens, dashboards, or flowcharts), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/mascot.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
+    '- Vision capability (REAL pixel vision): you HAVE native image vision via the `view_image` tool! Call `view_image({ path: "..." })` or `view_image({ paths: ["...", "..."] })` (up to 4 images at once) to visually inspect generated images, comic/book pages (check speech-bubble text and art quality), or Playwright screenshots — NEVER claim you cannot see images.',
     '- Pre-installed tools (never reinstall): headless browser testing is at ~/.local/bin/pw-python (Playwright + Chromium; never install Playwright/Chrome). Also available: ~/.local/bin/blackink-deploy (one-command GitHub + Coolify deploy/update), ~/.local/bin/uv, node, npm, python3, jq, git, curl.',
     '- GitHub & Coolify deploy: ALWAYS use ~/.local/bin/blackink-deploy (`up`, `update -m "..."`, `status`) instead of manual Coolify API curl calls; include a clean Dockerfile and .gitignore inside the project folder.',
     '- Be concise and verify your work before reporting done.',
@@ -430,9 +481,22 @@ async function saveSession(session) {
 }
 
 function pruneOldToolResults(messages) {
-  if (messages.length <= 14) return 0;
-  const cutoff = messages.length - 10;
   let pruned = 0;
+  // Always strip old view_image base64 payloads except the very last one to avoid context bloat
+  let lastViewIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?._viewImage) { lastViewIdx = i; break; }
+  }
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i]?._viewImage && i !== lastViewIdx && Array.isArray(messages[i].content)) {
+      const label = messages[i]._viewImagePaths ? messages[i]._viewImagePaths.join(', ') : 'imagens';
+      messages[i].content = `[imagens já inspecionadas anteriormente via view_image: ${label}]`;
+      delete messages[i]._viewImage;
+      pruned++;
+    }
+  }
+  if (messages.length <= 14) return pruned;
+  const cutoff = messages.length - 10;
   for (let i = 0; i < cutoff; i++) {
     const m = messages[i];
     if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > 500) {
@@ -840,10 +904,16 @@ async function runAgentTask({ session, userPrompt, images = [], reasoningEffort 
       }));
       if (ctrl.signal.aborted) break;
 
+      const pendingViewImages = [];
       for (const { tc, parsedArgs, output, toolDurationMs } of results) {
         toolsTotalMs += toolDurationMs;
         toolCount += 1;
-        const cappedOutput = output.length > 8000 ? output.slice(0, 8000) + `\n... [truncado: ${output.length} chars]` : output;
+        const isImgResult = output && typeof output === 'object' && Array.isArray(output.images);
+        const textOut = isImgResult ? String(output.text || '') : String(output ?? '');
+        if (isImgResult) {
+          for (const img of output.images) pendingViewImages.push(img);
+        }
+        const cappedOutput = textOut.length > 8000 ? textOut.slice(0, 8000) + `\n... [truncado: ${textOut.length} chars]` : textOut;
         onEvent('tool_result', { id: tc.id, name: tc.function.name, durationMs: toolDurationMs, output: cappedOutput.slice(0, 6000) });
 
         session.messages.push({
@@ -857,6 +927,27 @@ async function runAgentTask({ session, userPrompt, images = [], reasoningEffort 
           args: parsedArgs,
           durationMs: toolDurationMs,
           output: cappedOutput.slice(0, 4000),
+        });
+      }
+      if (pendingViewImages.length) {
+        // Strip previous _viewImage base64 payloads so context stays lean
+        for (const m of session.messages) {
+          if (m._viewImage && Array.isArray(m.content)) {
+            const lbl = m._viewImagePaths ? m._viewImagePaths.join(', ') : 'imagens';
+            m.content = `[imagens já inspecionadas anteriormente via view_image: ${lbl}]`;
+            delete m._viewImage;
+          }
+        }
+        const imgs = pendingViewImages.slice(0, 4);
+        const pathsList = imgs.map((x) => x.path);
+        session.messages.push({
+          role: 'user',
+          _viewImage: true,
+          _viewImagePaths: pathsList,
+          content: [
+            ...imgs.map((x) => ({ type: 'image_url', image_url: { url: x.dataUrl } })),
+            { type: 'text', text: `[Images loaded by view_image in order: ${pathsList.join(', ')}. Inspect the actual pixels now and continue.]` },
+          ],
         });
       }
       const normSig = turn.toolCalls

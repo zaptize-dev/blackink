@@ -129,6 +129,7 @@ function formatDuration(ms) {
 
 function summarizeToolArgs(name, args) {
   if (!args || typeof args !== 'object') return '';
+  if (Array.isArray(args.paths) && args.paths.length) return args.paths.join(', ');
   if (args.path) return args.path;
   if (args.pattern) return `/${args.pattern}/`;
   if (args.command) return args.command;
