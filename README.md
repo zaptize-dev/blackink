@@ -99,10 +99,13 @@ bash scripts/install_image_gen.sh
 # 2. Install animated character SVG pipeline (baidu/Unlimited-SVG on vLLM)
 bash scripts/install-svg-gen.sh
 
-# 3. Install one-command GitHub + Coolify deploy CLI (blackink-deploy)
+# 3. Install local HD video + audio generation (MiniMax-H3-NVFP4 via sfumato tela)
+bash scripts/install-video-gen.sh
+
+# 4. Install one-command GitHub + Coolify deploy CLI (blackink-deploy)
 bash scripts/install-deploy.sh
 
-# 4. Install systemd services (blackink-ingine + blackink-studio) & GPU handoff sudoers rule
+# 5. Install systemd services (blackink-ingine + blackink-studio) & GPU handoff sudoers rule
 bash scripts/install-services.sh
 ```
 

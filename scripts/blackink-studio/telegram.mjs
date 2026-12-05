@@ -8,6 +8,7 @@ const CONFIG_PATH = process.env.BLACKINK_TELEGRAM_CONFIG
   || path.join(os.homedir(), '.config', 'ingine', 'telegram.json');
 
 const SENDABLE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const SENDABLE_VIDEO_EXTS = new Set(['.mp4']);
 const SENDABLE_DOC_EXTS = new Set(['.pdf', '.svg', '.zip']);
 
 function defaultConfig() {
@@ -98,10 +99,11 @@ async function collectRecentFiles(dir, sinceMs, maxFiles = 4) {
         await walk(full, depth + 1);
       } else if (e.isFile()) {
         const ext = path.extname(e.name).toLowerCase();
-        if (!SENDABLE_IMAGE_EXTS.has(ext) && !SENDABLE_DOC_EXTS.has(ext)) continue;
+        if (!SENDABLE_IMAGE_EXTS.has(ext) && !SENDABLE_VIDEO_EXTS.has(ext) && !SENDABLE_DOC_EXTS.has(ext)) continue;
         try {
           const st = await fsp.stat(full);
-          if (st.mtimeMs >= sinceMs && st.size > 0 && st.size <= 15 * 1024 * 1024) {
+          const maxBytes = SENDABLE_VIDEO_EXTS.has(ext) ? 45 * 1024 * 1024 : 15 * 1024 * 1024;
+          if (st.mtimeMs >= sinceMs && st.size > 0 && st.size <= maxBytes) {
             found.push({ path: full, name: e.name, ext, mtimeMs: st.mtimeMs });
           }
         } catch { }
@@ -154,15 +156,16 @@ export function createTelegramBridge(deps) {
     const form = new FormData();
     form.append('chat_id', String(chatId));
     const isPhoto = SENDABLE_IMAGE_EXTS.has(fileInfo.ext);
-    const field = isPhoto ? 'photo' : 'document';
-    const method = isPhoto ? 'sendPhoto' : 'sendDocument';
+    const isVideo = SENDABLE_VIDEO_EXTS.has(fileInfo.ext);
+    const field = isPhoto ? 'photo' : (isVideo ? 'video' : 'document');
+    const method = isPhoto ? 'sendPhoto' : (isVideo ? 'sendVideo' : 'sendDocument');
     form.append(field, new Blob([buf]), fileInfo.name);
     form.append('caption', fileInfo.name);
     try {
       await tgApi(cfg.botToken, method, form);
     } catch {
-      // Fallback to sendDocument if Telegram rejects photo dimensions/ratio
-      if (isPhoto) {
+      // Fallback to sendDocument if Telegram rejects media dimensions/ratio
+      if (isPhoto || isVideo) {
         const docForm = new FormData();
         docForm.append('chat_id', String(chatId));
         docForm.append('document', new Blob([buf]), fileInfo.name);

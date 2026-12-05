@@ -303,9 +303,10 @@ function runShell(command, cwd, timeoutMs = 30000, signal = undefined) {
       if (stderr.length < cap) stderr += d.toString('utf8');
     });
     const isBatchImg = /\bgen-image\b[\s\S]*--batch\b/.test(command);
-    const isLongCmd = /\b(gen_svg_animated|gen-image|blackink-deploy)\b/.test(command);
-    const maxCap = isBatchImg ? 1800000 : (isLongCmd ? 360000 : 300000);
-    const defaultMs = isBatchImg ? 1800000 : (isLongCmd ? 360000 : 30000);
+    const isVideoGen = /\b(gen-video|tela\s+render)\b/.test(command);
+    const isLongCmd = /\b(gen_svg_animated|gen-image|gen-video|blackink-deploy)\b/.test(command);
+    const maxCap = isBatchImg ? 1800000 : (isVideoGen ? 900000 : (isLongCmd ? 360000 : 300000));
+    const defaultMs = isBatchImg ? 1800000 : (isVideoGen ? 900000 : (isLongCmd ? 360000 : 30000));
     const effectiveTimeout = Math.min(
       Math.max(timeoutMs || defaultMs, isLongCmd ? defaultMs : 1000),
       maxCap,
@@ -428,6 +429,7 @@ function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDepl
     '- Surgical file edits: use write_file for brand-new files and edit_file for targeted changes to existing files. Write complete, well-structured files without artificial line limits, and organize web/app projects into separate clean files (e.g., index.html, styles.css, app.js, or modular source files) instead of cramming everything into one file.',
     `- Preview & access link: pick an unused TCP port in 4100-4999 (check with ss -ltn), bind the server to 0.0.0.0, detach it cleanly (nohup setsid <cmd> >/tmp/preview-<PORT>.log 2>&1 </dev/null &), verify it is listening, and ALWAYS report the LAN URL http://${LAN_IP}:<PORT>/ (never 127.0.0.1 or localhost).`,
     '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos, comic/book pages, hero banners, or editing/variations from a reference image, use ~/.local/bin/gen-image in the foreground (STRICTLY NEVER run gen-image in the background with nohup/& and NEVER write a shell loop calling gen-image one by one — because gen-image pauses the LLM GPU! For 2+ images, ALWAYS use a SINGLE foreground `~/.local/bin/gen-image --batch - <<\'EOF\' ... EOF` call so the GPU pauses only once; width/height MUST be multiples of 32 like 512x512, 768x1024, 1024x576; pass --ref <path> one or more times for reference/editing images and --transparent for native RGBA alpha). For optional 2D animated vector characters or brand mascots (ONLY when requested or fitting the brand — never mandatory on every hero, and NEVER for photos, UI mockups, ERP/app/phone screens, dashboards, or flowcharts), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/mascot.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
+    '- Video generation (HD MP4 with native stereo audio): when the user asks to generate a video, commercial, reel, or animate an image, use `~/.local/bin/gen-video --prompt "..." --out ./assets/video.mp4` in the foreground (STRICTLY NEVER background it with nohup/& because it pauses the LLM GPU! Supports `--size 1280x736` landscape or `736x1280` vertical, `--seconds 5` (2..10s), `--first-frame <img_path>` for Image-to-Video, `--ref <img_path>`, and `--audio generate|none`).',
     '- Vision capability (REAL pixel vision): you HAVE native image vision via the `view_image` tool! Call `view_image({ path: "..." })` or `view_image({ paths: ["...", "..."] })` (up to 4 images at once) to visually inspect generated images, comic/book pages (check speech-bubble text and art quality), or Playwright screenshots — NEVER claim you cannot see images.',
     '- Pre-installed tools (never reinstall): headless browser testing is at ~/.local/bin/pw-python (Playwright + Chromium; never install Playwright/Chrome). Also available: ~/.local/bin/blackink-deploy (one-command GitHub + Coolify deploy/update), ~/.local/bin/uv, node, npm, python3, jq, git, curl.',
     '- GitHub & Coolify deploy: ALWAYS use ~/.local/bin/blackink-deploy (`up`, `update -m "..."`, `status`) instead of manual Coolify API curl calls; include a clean Dockerfile and .gitignore inside the project folder.',
@@ -555,7 +557,7 @@ async function isMediaGenRunning() {
       if (!/^\d+$/.test(name)) continue;
       try {
         const cmd = await fsp.readFile(`/proc/${name}/cmdline`, 'utf8');
-        if (/(?:sd-cli|gen_image\.py|gen_svg_animated\.py)/.test(cmd)) return true;
+        if (/(?:sd-cli|gen_image\.py|gen_svg_animated\.py|gen_video\.py|\/tela\b)/.test(cmd)) return true;
       } catch { }
     }
   } catch { }
