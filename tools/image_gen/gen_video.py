@@ -21,7 +21,10 @@ from pathlib import Path
 LOCK_PATH = Path("/tmp/blackink-gen-image.lock")
 DEFAULT_TELA_BIN = Path.home() / ".local" / "bin" / "tela"
 DEFAULT_TELA_LIB = Path.home() / ".local" / "lib"
-DEFAULT_CHECKPOINT = "minimax-h3-fl2va-nvfp4.safetensors"
+DEFAULT_FL2VA_CHECKPOINT = "minimax-h3-fl2va-nvfp4.safetensors"
+DEFAULT_REF2VA_CHECKPOINT = "minimax-h3-ref2va-nvfp4.safetensors"
+MAX_SINGLE_CLIP_SECONDS = 30.0
+MAX_SINGLE_CLIP_FRAMES = 721  # 30s at 24fps (4k+1)
 
 
 def _find_ingine_serve() -> tuple[int, list[str], int] | None:
@@ -131,8 +134,9 @@ def _wait_ingine_health(port: int, timeout_sec: float = 90.0) -> None:
 
 
 def _seconds_to_frames(seconds: float) -> int:
-    # MiniMax-H3 uses 24fps with 4k+1 frame counts (e.g., 3s=73, 5s=121, 10s=241, 60s=1441)
-    raw = max(25, min(1441, int(round(seconds * 24)) + 1))
+    # MiniMax-H3 uses 24fps with 4k+1 frame counts (e.g., 3s=73, 5s=121, 10s=241, max 30s=721)
+    clamped = max(1.0, min(MAX_SINGLE_CLIP_SECONDS, float(seconds)))
+    raw = max(25, min(MAX_SINGLE_CLIP_FRAMES, int(round(clamped * 24)) + 1))
     return ((raw - 1) // 4) * 4 + 1
 
 
@@ -144,15 +148,15 @@ def main() -> int:
     parser.add_argument("--prompt", required=True, help="Detailed English cinematic prompt (visuals + motion + sound)")
     parser.add_argument("--out", required=True, help="Output .mp4 file path")
     parser.add_argument("--size", default="1280x736", help="Video resolution WxH (e.g. 1280x736, 736x1280, 832x480; default 1280x736)")
-    parser.add_argument("--seconds", type=float, default=None, help="Target duration in seconds (2..60, converted to 24fps frames)")
-    parser.add_argument("--frames", type=int, default=121, help="Exact frame count (default 121 ~= 5s at 24fps; >145 auto-enables MultiDiffusion windowing)")
-    parser.add_argument("--first-frame", help="Optional starting image path for Image-to-Video")
-    parser.add_argument("--last-frame", help="Optional ending keyframe image path")
-    parser.add_argument("--ref", action="append", default=[], help="Optional reference image path (repeatable)")
+    parser.add_argument("--seconds", type=float, default=None, help="Target clip duration in seconds (2..30, default 5s; for longer films stitch 5-7s shots with ffmpeg)")
+    parser.add_argument("--frames", type=int, default=121, help="Exact frame count (default 121 ~= 5s at 24fps; max 721 ~= 30s)")
+    parser.add_argument("--first-frame", help="Optional starting image path for Image-to-Video (auto-uses FL2VA)")
+    parser.add_argument("--last-frame", help="Optional ending keyframe image path (auto-uses FL2VA)")
+    parser.add_argument("--ref", action="append", default=[], help="Optional character/scene reference image path (repeatable; auto-uses Ref2VA as <Picture 1>, <Picture 2>, ...)")
     parser.add_argument("--audio", choices=["generate", "forced", "none"], default="generate", help="Audio mode (default: generate)")
     parser.add_argument("--seed", type=int, default=-1, help="Random seed (-1 for random)")
     parser.add_argument("--crf", type=int, default=18, help="H.264 quality CRF (default 18)")
-    parser.add_argument("--checkpoint", default=os.environ.get("TELA_VIDEO_CHECKPOINT", DEFAULT_CHECKPOINT), help="DiT checkpoint filename")
+    parser.add_argument("--checkpoint", default=None, help="Optional DiT checkpoint override (auto-selects Ref2VA when --ref is used, else FL2VA)")
     parser.add_argument("--quiet", action="store_true", help="Suppress JSON output")
     args = parser.parse_args()
 
@@ -165,12 +169,26 @@ def main() -> int:
     if not tela_bin.is_file():
         raise FileNotFoundError(f"tela binary not found at {tela_bin}. Run 'bash scripts/install-video-gen.sh' first.")
 
-    frames = _seconds_to_frames(args.seconds) if args.seconds is not None else int(args.frames)
+    if args.seconds is not None and args.seconds > MAX_SINGLE_CLIP_SECONDS:
+        raise ValueError(
+            f"Single clip max duration is {int(MAX_SINGLE_CLIP_SECONDS)}s (got {args.seconds}s). "
+            "For longer videos, generate multiple 5-7s scenes and concatenate with ffmpeg."
+        )
+    frames = _seconds_to_frames(args.seconds) if args.seconds is not None else min(MAX_SINGLE_CLIP_FRAMES, max(25, int(args.frames)))
+
+    models_dir = Path(os.environ.get("TELA_MODELS", str(Path.home() / ".tela" / "models"))) / "diffusion_models"
+    if args.checkpoint:
+        checkpoint = args.checkpoint
+    elif args.ref and (models_dir / DEFAULT_REF2VA_CHECKPOINT).is_file():
+        checkpoint = DEFAULT_REF2VA_CHECKPOINT
+    else:
+        checkpoint = os.environ.get("TELA_VIDEO_CHECKPOINT", DEFAULT_FL2VA_CHECKPOINT)
+
     cmd = [
         str(tela_bin),
         "render",
         "--checkpoint",
-        args.checkpoint,
+        checkpoint,
         "--quant",
         "vae-video-dec=int8",
         "--lora",
@@ -246,6 +264,7 @@ def main() -> int:
     result = {
         "ok": True,
         "path": str(out_path),
+        "checkpoint": checkpoint,
         "size": args.size,
         "frames": frames,
         "audio": args.audio,

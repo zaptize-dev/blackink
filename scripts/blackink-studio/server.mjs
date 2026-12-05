@@ -43,6 +43,11 @@ function needsDeploySkill(promptText) {
   return /\b(deploy|coolify|publicar|subir|produ[cç][aã]o|github|reposit[oó]rio|redeploy|atualizar.*(site|app|produ[cç][aã]o|coolify)|git\s+push)\b/i.test(s);
 }
 
+function needsVideoSkill(promptText) {
+  const s = String(promptText || '').toLowerCase();
+  return /\b(v[ií]deo|video|curta|filme|comercial|reel|reels|trailer|clipe|gen-video|anima(r|ção).*(imagem|foto|cena))\b/i.test(s);
+}
+
 function loadStudioConfig() {
   try {
     return JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
@@ -179,11 +184,11 @@ const TOOLS_SPEC = [
     type: 'function',
     function: {
       name: 'view_image',
-      description: 'Visually inspect 1 to 4 local image files (.png, .jpg, .jpeg, .webp, .gif) inside the active project using your native pixel vision encoder. Use this to inspect generated images, comic/book pages, speech-bubble text, and Playwright screenshots.',
+      description: 'Visually inspect 1 to 4 local image files (.png, .jpg, .jpeg, .webp, .gif) OR a local .mp4 video (auto-extracts 4 key frames via ffmpeg) inside the active project using your native pixel vision encoder.',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Single relative image path (e.g. "comic/p01.png")' },
+          path: { type: 'string', description: 'Single relative image or .mp4 video path (e.g. "comic/p01.png" or "shots/shot01.mp4")' },
           paths: {
             type: 'array',
             items: { type: 'string' },
@@ -399,6 +404,25 @@ async function executeTool(name, args, projectDir, signal = undefined) {
           const stat = await fsp.stat(target);
           if (!stat.isFile()) { errors.push(`${rel}: not a file`); continue; }
           const ext = path.extname(target).toLowerCase();
+          if (ext === '.mp4') {
+            const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'blackink-vframe-'));
+            try {
+              const durRes = await runShell(`ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "${target}"`, projectDir, 10000);
+              const dur = Math.max(1, parseFloat((durRes.stdout || '').trim()) || 5);
+              const stamps = [0.1, 0.35, 0.65, 0.9].map((f) => Math.max(0, Math.min(dur - 0.1, dur * f)));
+              for (let k = 0; k < stamps.length && loaded.length < 4; k++) {
+                const frameOut = path.join(tmpDir, `f${k + 1}.jpg`);
+                await runShell(`ffmpeg -y -v error -ss ${stamps[k].toFixed(2)} -i "${target}" -frames:v 1 -q:v 4 "${frameOut}"`, projectDir, 15000);
+                if (fs.existsSync(frameOut)) {
+                  const buf = await fsp.readFile(frameOut);
+                  loaded.push({ path: `${rel}@${stamps[k].toFixed(1)}s`, dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`, bytes: buf.length });
+                }
+              }
+            } finally {
+              await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+            }
+            continue;
+          }
           const mime = imgMime[ext];
           if (!mime) { errors.push(`${rel}: unsupported image format (${ext})`); continue; }
           if (stat.size > 12 * 1024 * 1024) { errors.push(`${rel}: image too large (>12 MB)`); continue; }
@@ -418,7 +442,7 @@ async function executeTool(name, args, projectDir, signal = undefined) {
   }
 }
 
-function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDeploySkill = false) {
+function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDeploySkill = false, includeVideoSkill = false) {
   const base = [
     'You are BlackInk Studio, a fast, pragmatic software engineering agent.',
     `Active project directory (STRICTLY ISOLATED): ${projectDir}`,
@@ -429,7 +453,7 @@ function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDepl
     '- Surgical file edits: use write_file for brand-new files and edit_file for targeted changes to existing files. Write complete, well-structured files without artificial line limits, and organize web/app projects into separate clean files (e.g., index.html, styles.css, app.js, or modular source files) instead of cramming everything into one file.',
     `- Preview & access link: pick an unused TCP port in 4100-4999 (check with ss -ltn), bind the server to 0.0.0.0, detach it cleanly (nohup setsid <cmd> >/tmp/preview-<PORT>.log 2>&1 </dev/null &), verify it is listening, and ALWAYS report the LAN URL http://${LAN_IP}:<PORT>/ (never 127.0.0.1 or localhost).`,
     '- Image assets: prefer Lucide icons / inline SVG for UI icons and logos. For raster photos, comic/book pages, hero banners, or editing/variations from a reference image, use ~/.local/bin/gen-image in the foreground (STRICTLY NEVER run gen-image in the background with nohup/& and NEVER write a shell loop calling gen-image one by one — because gen-image pauses the LLM GPU! For 2+ images, ALWAYS use a SINGLE foreground `~/.local/bin/gen-image --batch - <<\'EOF\' ... EOF` call so the GPU pauses only once; width/height MUST be multiples of 32 like 512x512, 768x1024, 1024x576; pass --ref <path> one or more times for reference/editing images and --transparent for native RGBA alpha). For optional 2D animated vector characters or brand mascots (ONLY when requested or fitting the brand — never mandatory on every hero, and NEVER for photos, UI mockups, ERP/app/phone screens, dashboards, or flowcharts), use ~/.local/bin/gen_svg_animated --prompt "..." --out ./assets/mascot.svg in the foreground (transparent background, returns semantic <g id="..."> groups).',
-    '- Video generation (HD MP4 with native stereo audio): when the user asks to generate a video, commercial, reel, or animate an image, use `~/.local/bin/gen-video --prompt "..." --out ./assets/video.mp4` in the foreground (STRICTLY NEVER background it with nohup/& because it pauses the LLM GPU! Supports `--size 1280x736` landscape, `736x1280` vertical, or `832x480` fast, `--seconds 5` (2..60s; >6s auto-uses flat-VRAM MultiDiffusion), `--first-frame <img_path>` for Image-to-Video, `--ref <img_path>`, and `--audio generate|none`).',
+    '- Video generation (HD MP4 with native stereo audio): when the user asks to generate a video, commercial, reel, or animate an image, use `~/.local/bin/gen-video --prompt "..." --out ./assets/video.mp4` in the foreground (STRICTLY NEVER background it with nohup/& because it pauses the LLM GPU! Single clip max is 30s; for stories >8s, generate 5-7s scenes and stitch with ffmpeg. Supports `--size 1280x736` landscape, `736x1280` vertical, or `832x480` fast, `--seconds 5` (2..30s), `--ref <img_path>` repeatable as <Picture 1>/<Picture 2> using Ref2VA, `--first-frame <img_path>` using FL2VA, and `--audio generate|none`).',
     '- Vision capability (REAL pixel vision): you HAVE native image vision via the `view_image` tool! Call `view_image({ path: "..." })` or `view_image({ paths: ["...", "..."] })` (up to 4 images at once) to visually inspect generated images, comic/book pages (check speech-bubble text and art quality), or Playwright screenshots — NEVER claim you cannot see images.',
     '- Pre-installed tools (never reinstall): headless browser testing is at ~/.local/bin/pw-python (Playwright + Chromium; never install Playwright/Chrome). Also available: ~/.local/bin/blackink-deploy (one-command GitHub + Coolify deploy/update), ~/.local/bin/uv, node, npm, python3, jq, git, curl.',
     '- GitHub & Coolify deploy: ALWAYS use ~/.local/bin/blackink-deploy (`up`, `update -m "..."`, `status`) instead of manual Coolify API curl calls; include a clean Dockerfile and .gitignore inside the project folder.',
@@ -442,6 +466,10 @@ function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDepl
   }
   if (includeDeploySkill) {
     const skill = loadSkill('coolify-deploy');
+    if (skill) parts.push(skill);
+  }
+  if (includeVideoSkill) {
+    const skill = loadSkill('video-production');
     if (skill) parts.push(skill);
   }
   return parts.join('\n\n');
@@ -811,13 +839,17 @@ async function runAgentTask({ session, userPrompt, images = [], reasoningEffort 
 
     const useFrontendSkill = needsFrontendSkill(effectivePrompt, session);
     const useDeploySkill = needsDeploySkill(effectivePrompt);
+    const useVideoSkill = needsVideoSkill(effectivePrompt);
     if (useFrontendSkill) {
       onEvent('status', { text: '✦ Skill frontend-design ativada' });
     }
     if (useDeploySkill) {
       onEvent('status', { text: '✦ Skill coolify-deploy ativada' });
     }
-    const systemPrompt = buildSystemPrompt(projectDir, useFrontendSkill, useDeploySkill);
+    if (useVideoSkill) {
+      onEvent('status', { text: '✦ Skill video-production ativada' });
+    }
+    const systemPrompt = buildSystemPrompt(projectDir, useFrontendSkill, useDeploySkill, useVideoSkill);
     const recentSigs = [];
     let cycleWarnings = 0;
 
