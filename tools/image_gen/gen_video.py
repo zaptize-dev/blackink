@@ -131,8 +131,8 @@ def _wait_ingine_health(port: int, timeout_sec: float = 90.0) -> None:
 
 
 def _seconds_to_frames(seconds: float) -> int:
-    # MiniMax-H3 uses 24fps with 4k+1 frame counts (e.g., 3s=73, 5s=121, 8s=193)
-    raw = max(25, min(241, int(round(seconds * 24)) + 1))
+    # MiniMax-H3 uses 24fps with 4k+1 frame counts (e.g., 3s=73, 5s=121, 10s=241, 60s=1441)
+    raw = max(25, min(1441, int(round(seconds * 24)) + 1))
     return ((raw - 1) // 4) * 4 + 1
 
 
@@ -144,8 +144,8 @@ def main() -> int:
     parser.add_argument("--prompt", required=True, help="Detailed English cinematic prompt (visuals + motion + sound)")
     parser.add_argument("--out", required=True, help="Output .mp4 file path")
     parser.add_argument("--size", default="1280x736", help="Video resolution WxH (e.g. 1280x736, 736x1280, 832x480; default 1280x736)")
-    parser.add_argument("--seconds", type=float, default=None, help="Target duration in seconds (2..10, converted to 24fps frames)")
-    parser.add_argument("--frames", type=int, default=121, help="Exact frame count (default 121 ~= 5s at 24fps)")
+    parser.add_argument("--seconds", type=float, default=None, help="Target duration in seconds (2..60, converted to 24fps frames)")
+    parser.add_argument("--frames", type=int, default=121, help="Exact frame count (default 121 ~= 5s at 24fps; >145 auto-enables MultiDiffusion windowing)")
     parser.add_argument("--first-frame", help="Optional starting image path for Image-to-Video")
     parser.add_argument("--last-frame", help="Optional ending keyframe image path")
     parser.add_argument("--ref", action="append", default=[], help="Optional reference image path (repeatable)")
@@ -192,6 +192,9 @@ def main() -> int:
         "-o",
         str(out_path),
     ]
+    if frames > 145:
+        # Flat-VRAM MultiDiffusion windowing for long videos (up to 60s on 16 GB VRAM)
+        cmd.extend(["--window-frames", "121", "--window-overlap", "25"])
     if args.first_frame:
         ff = Path(args.first_frame).expanduser().resolve()
         if not ff.is_file():
