@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import { createTelegramBridge } from './telegram.mjs';
+import { createTaskScheduler } from './scheduler.mjs';
 
 function detectLanIp() {
   if (process.env.STUDIO_PUBLIC_HOST) return process.env.STUDIO_PUBLIC_HOST;
@@ -1084,6 +1085,15 @@ const telegramBridge = createTelegramBridge({
   getSessionRun: (id) => activeRuns.get(id) || null,
 });
 
+const taskScheduler = createTaskScheduler({
+  defaultEffort: DEFAULT_EFFORT,
+  getProjectDir,
+  saveSession,
+  createUniqueProjectForPrompt,
+  runAgentTask,
+  notifyTelegram: (text, projectDir, sinceMs) => telegramBridge.notifyPairedChats(text, projectDir, sinceMs),
+});
+
 function proxyPreview(req, res, port, restPath) {
   const headers = { ...req.headers, host: `127.0.0.1:${port}` };
   const proxyReq = http.request(
@@ -1289,6 +1299,50 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const out = await telegramBridge.updateConfig(body || {});
       return sendJson(res, out.ok ? 200 : 400, out);
+    }
+
+    if (p === '/api/schedules' && req.method === 'GET') {
+      return sendJson(res, 200, { schedules: taskScheduler.list(), serverTime: new Date().toISOString() });
+    }
+
+    if (p === '/api/schedules' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const task = await taskScheduler.upsert(body || {});
+        return sendJson(res, 200, { ok: true, task, schedules: taskScheduler.list() });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    const schedToggleMatch = p.match(/^\/api\/schedules\/([a-zA-Z0-9_-]+)\/toggle$/);
+    if (schedToggleMatch && req.method === 'POST') {
+      try {
+        const task = await taskScheduler.toggle(schedToggleMatch[1]);
+        return sendJson(res, 200, { ok: true, task, schedules: taskScheduler.list() });
+      } catch (err) {
+        return sendJson(res, 404, { ok: false, error: err.message });
+      }
+    }
+
+    const schedRunMatch = p.match(/^\/api\/schedules\/([a-zA-Z0-9_-]+)\/run$/);
+    if (schedRunMatch && req.method === 'POST') {
+      try {
+        const out = await taskScheduler.runNow(schedRunMatch[1]);
+        return sendJson(res, 200, { ok: true, ...out, schedules: taskScheduler.list() });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    const schedDelMatch = p.match(/^\/api\/schedules\/([a-zA-Z0-9_-]+)$/);
+    if (schedDelMatch && req.method === 'DELETE') {
+      try {
+        await taskScheduler.remove(schedDelMatch[1]);
+        return sendJson(res, 200, { ok: true, schedules: taskScheduler.list() });
+      } catch (err) {
+        return sendJson(res, 404, { ok: false, error: err.message });
+      }
     }
 
     if (p === '/api/sessions' && req.method === 'GET') {
@@ -1620,4 +1674,5 @@ server.on('upgrade', (req, socket) => {
 server.listen(PORT, HOST, () => {
   console.log(`BlackInk Studio listening on http://${HOST}:${PORT} (workspace: ${WORKSPACE_ROOT}, llm: ${INGINE_URL})`);
   telegramBridge.start();
+  taskScheduler.start();
 });

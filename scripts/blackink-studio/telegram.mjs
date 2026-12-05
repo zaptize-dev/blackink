@@ -559,5 +559,16 @@ export function createTelegramBridge(deps) {
     return { ok: true, status: getStatus() };
   }
 
-  return { start, stop, getStatus, updateConfig };
+  async function notifyPairedChats(text, projectDir = null, sinceMs = 0) {
+    if (!cfg.enabled || !cfg.botToken || !cfg.allowedChatIds.length) return;
+    const files = projectDir ? await collectRecentFiles(projectDir, sinceMs, 4) : [];
+    for (const chatId of cfg.allowedChatIds) {
+      await sendText(chatId, text).catch(() => {});
+      for (const f of files) {
+        await sendFile(chatId, f).catch(() => {});
+      }
+    }
+  }
+
+  return { start, stop, getStatus, updateConfig, notifyPairedChats };
 }

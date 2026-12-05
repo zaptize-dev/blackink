@@ -1563,12 +1563,256 @@ $('tgPairBtn').onclick = async () => {
   if (res.status) renderTelegramWidget(res.status);
 };
 
+// Task Scheduler sidebar widget & modal
+let schedListData = [];
+let editingSchedId = null;
+
+function formatSchedMeta(t) {
+  if (t.running || t.lastStatus === 'running') return 'Executando agora...';
+  if (t.lastStatus === 'error' && t.lastError) return `Erro: ${t.lastError.slice(0, 32)}`;
+  if (!t.enabled) return 'Pausado';
+  if (t.nextRunAt) {
+    const d = new Date(t.nextRunAt);
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    const hhmm = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    if (sameDay) return `Hoje ${hhmm}`;
+    const ddmm = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+    return `${ddmm} ${hhmm}`;
+  }
+  if (t.scheduleType === 'daily') return `Diário ${t.timeOfDay || '09:00'}`;
+  if (t.scheduleType === 'interval') return `A cada ${t.intervalMinutes || 60} min`;
+  return 'Concluído';
+}
+
+function renderSchedules(list) {
+  schedListData = Array.isArray(list) ? list : [];
+  const box = $('schedList');
+  box.innerHTML = '';
+  if (!schedListData.length) {
+    const empty = document.createElement('div');
+    empty.className = 'sched-empty';
+    empty.textContent = 'Nenhuma tarefa agendada';
+    box.appendChild(empty);
+    return;
+  }
+
+  for (const t of schedListData) {
+    const row = document.createElement('div');
+    row.className = `sched-item${t.enabled ? '' : ' paused'}`;
+    row.title = t.lastSessionId
+      ? `${t.name}\nClique para abrir a última execução`
+      : `${t.name}\nClique para editar`;
+
+    const dot = document.createElement('span');
+    dot.className = 'sched-dot';
+    if (t.running || t.lastStatus === 'running') dot.classList.add('running');
+    else if (t.lastStatus === 'error') dot.classList.add('err');
+    else if (t.enabled) dot.classList.add('on');
+
+    const info = document.createElement('div');
+    info.className = 'sched-info';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'sched-name';
+    nameEl.textContent = t.name || 'Tarefa';
+    const metaEl = document.createElement('div');
+    metaEl.className = 'sched-meta';
+    metaEl.textContent = formatSchedMeta(t);
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'sched-actions';
+
+    const runBtn = document.createElement('button');
+    runBtn.type = 'button';
+    runBtn.className = 'sched-act-btn';
+    runBtn.title = 'Executar agora';
+    runBtn.textContent = '▶';
+    runBtn.onclick = async (e) => {
+      e.stopPropagation();
+      const res = await api(`/api/schedules/${t.id}/run`, { method: 'POST' });
+      if (res.schedules) renderSchedules(res.schedules);
+      setTimeout(() => { loadSessions(); loadSchedules(); }, 700);
+    };
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'sched-act-btn';
+    toggleBtn.title = t.enabled ? 'Pausar agendamento' : 'Ativar agendamento';
+    toggleBtn.textContent = t.enabled ? '⏸' : '↻';
+    toggleBtn.onclick = async (e) => {
+      e.stopPropagation();
+      const res = await api(`/api/schedules/${t.id}/toggle`, { method: 'POST' });
+      if (res.schedules) renderSchedules(res.schedules);
+    };
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'sched-act-btn';
+    editBtn.title = 'Editar';
+    editBtn.textContent = '✎';
+    editBtn.onclick = (e) => {
+      e.stopPropagation();
+      openSchedModal(t);
+    };
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'sched-act-btn del';
+    delBtn.title = 'Excluir';
+    delBtn.textContent = '×';
+    delBtn.onclick = async (e) => {
+      e.stopPropagation();
+      const ok = await uiConfirm('Excluir agendamento', `Remover a tarefa "${t.name}"?`, 'Excluir', true);
+      if (!ok) return;
+      const res = await api(`/api/schedules/${t.id}`, { method: 'DELETE' });
+      if (res.schedules) renderSchedules(res.schedules);
+    };
+
+    actions.append(runBtn, toggleBtn, editBtn, delBtn);
+    row.append(dot, info, actions);
+
+    row.onclick = () => {
+      if (t.lastSessionId) openSession(t.lastSessionId);
+      else openSchedModal(t);
+    };
+    box.appendChild(row);
+  }
+}
+
+async function loadSchedules() {
+  try {
+    const data = await api('/api/schedules');
+    renderSchedules(data.schedules || []);
+  } catch { }
+}
+
+function syncSchedProjectOptions(selected = '.') {
+  const sel = $('schedProjectSelect');
+  const projOpts = Array.from($('projectSelect').options).map((o) => o.value);
+  sel.innerHTML = '';
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '.';
+  autoOpt.textContent = 'Novo projeto automático';
+  sel.appendChild(autoOpt);
+  for (const p of projOpts) {
+    if (!p || p === '.') continue;
+    const opt = document.createElement('option');
+    opt.value = p;
+    opt.textContent = p;
+    sel.appendChild(opt);
+  }
+  sel.value = projOpts.includes(selected) ? selected : '.';
+}
+
+function syncSchedTypeFields() {
+  const type = $('schedTypeSelect').value;
+  $('schedDailyField').classList.toggle('hidden', type !== 'daily');
+  $('schedIntervalField').classList.toggle('hidden', type !== 'interval');
+  $('schedOnceField').classList.toggle('hidden', type !== 'once');
+}
+
+function toLocalDateTimeInput(iso) {
+  const d = iso ? new Date(iso) : new Date(Date.now() + 10 * 60 * 1000);
+  if (!Number.isFinite(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function openSchedModal(task = null) {
+  editingSchedId = task?.id || null;
+  $('schedModalTitle').textContent = editingSchedId ? 'Editar Agendamento' : 'Novo Agendamento';
+  $('schedNameInput').value = task?.name || '';
+  $('schedTypeSelect').value = task?.scheduleType || 'daily';
+  $('schedTimeInput').value = task?.timeOfDay || '09:00';
+  $('schedIntervalInput').value = String(task?.intervalMinutes || 60);
+  $('schedRunAtInput').value = toLocalDateTimeInput(task?.runAt);
+  $('schedEffortSelect').value = task?.effort || state.effort || 'medium';
+  $('schedPromptInput').value = task?.prompt || '';
+  $('schedEnabledCheck').checked = task ? Boolean(task.enabled) : true;
+  $('schedNotifyTgCheck').checked = task ? Boolean(task.notifyTelegram) : true;
+  syncSchedProjectOptions(task?.project || state.project || '.');
+  syncSchedTypeFields();
+  $('schedModalFeedback').classList.add('hidden');
+  $('schedModalBackdrop').classList.remove('hidden');
+  setTimeout(() => $('schedNameInput').focus(), 40);
+}
+
+function closeSchedModal() {
+  $('schedModalBackdrop').classList.add('hidden');
+  editingSchedId = null;
+}
+
+async function saveSchedModal() {
+  const fb = $('schedModalFeedback');
+  const prompt = $('schedPromptInput').value.trim();
+  const name = $('schedNameInput').value.trim() || prompt.slice(0, 48);
+  const scheduleType = $('schedTypeSelect').value;
+
+  if (!prompt) {
+    fb.className = 'tg-modal-feedback err';
+    fb.textContent = 'Informe a instrução (prompt) que o agente deve executar.';
+    fb.classList.remove('hidden');
+    return;
+  }
+
+  let runAt = null;
+  if (scheduleType === 'once') {
+    const raw = $('schedRunAtInput').value;
+    if (!raw) {
+      fb.className = 'tg-modal-feedback err';
+      fb.textContent = 'Escolha a data e hora para execução única.';
+      fb.classList.remove('hidden');
+      return;
+    }
+    runAt = new Date(raw).toISOString();
+  }
+
+  const payload = {
+    id: editingSchedId || undefined,
+    name,
+    prompt,
+    project: $('schedProjectSelect').value || '.',
+    effort: $('schedEffortSelect').value || 'medium',
+    scheduleType,
+    timeOfDay: $('schedTimeInput').value || '09:00',
+    intervalMinutes: Number($('schedIntervalInput').value) || 60,
+    runAt,
+    enabled: $('schedEnabledCheck').checked,
+    notifyTelegram: $('schedNotifyTgCheck').checked,
+  };
+
+  const res = await api('/api/schedules', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    fb.className = 'tg-modal-feedback err';
+    fb.textContent = res.error || 'Erro ao salvar agendamento.';
+    fb.classList.remove('hidden');
+    return;
+  }
+  if (res.schedules) renderSchedules(res.schedules);
+  closeSchedModal();
+}
+
+$('newSchedBtn').onclick = () => openSchedModal(null);
+$('schedTypeSelect').onchange = syncSchedTypeFields;
+$('schedModalCancel').onclick = closeSchedModal;
+$('schedModalSave').onclick = saveSchedModal;
+$('schedModalBackdrop').onclick = (e) => {
+  if (e.target === $('schedModalBackdrop')) closeSchedModal();
+};
+
 // Init
 bindQuickChips();
 refreshHealth();
 refreshTelegramStatus();
+loadSchedules();
 loadProjects().then(loadTree);
 loadSessions();
 scanPorts();
 setInterval(refreshHealth, 15000);
 setInterval(refreshTelegramStatus, 15000);
+setInterval(loadSchedules, 15000);

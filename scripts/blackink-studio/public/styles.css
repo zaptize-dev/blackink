@@ -273,6 +273,134 @@ select:focus, input[type="text"]:focus { border-color: var(--accent); }
   min-height: 80px;
   overflow-y: auto;
 }
+.scheduler-panel {
+  flex: none;
+  background: rgba(255, 255, 255, 0.012);
+  padding-bottom: 6px;
+}
+.sched-list {
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 0 6px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sched-empty {
+  padding: 4px 6px 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.sched-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.sched-item:hover {
+  background: var(--hover);
+}
+.sched-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--muted);
+  flex: none;
+}
+.sched-dot.on {
+  background: #34d399;
+  box-shadow: 0 0 6px rgba(52, 211, 153, 0.55);
+}
+.sched-dot.running {
+  background: #60a5fa;
+  animation: sessionPulse 1.3s ease-in-out infinite;
+}
+.sched-dot.err {
+  background: var(--danger);
+}
+.sched-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.sched-name {
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+.sched-item.paused .sched-name {
+  color: var(--text-dim);
+}
+.sched-meta {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sched-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s;
+  flex: none;
+}
+.sched-item:hover .sched-actions {
+  opacity: 1;
+}
+.sched-act-btn {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  line-height: 1;
+}
+.sched-act-btn:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+.sched-act-btn.del:hover {
+  color: var(--danger);
+}
+.sched-modal-card {
+  max-width: 480px;
+  gap: 8px;
+}
+.sched-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.sched-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.sched-textarea {
+  resize: vertical;
+  min-height: 76px;
+  font-family: inherit;
+  line-height: 1.45;
+}
+.sched-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
 .telegram-panel {
   flex: none;
   background: rgba(255, 255, 255, 0.015);
