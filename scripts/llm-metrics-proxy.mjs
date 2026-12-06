@@ -214,13 +214,23 @@ async function handleChatCompletions(req, res) {
   payload.model = detectedModelId;
 
   // Map BlackInk Studio reasoning_effort ("0.0" / "medium" / "high") cleanly for Qwen4 / TabbyAPI
+  let enableThinking = true;
   if (payload.reasoning_effort !== undefined) {
     const eff = String(payload.reasoning_effort).toLowerCase();
     lastReasoningEffort = eff;
-    const enableThinking = !(eff === '0' || eff === '0.0' || eff === 'none' || eff === 'off' || eff === 'false');
+    enableThinking = !(eff === '0' || eff === '0.0' || eff === 'none' || eff === 'off' || eff === 'false');
     payload.template_vars = { ...(payload.template_vars || {}), enable_thinking: enableThinking };
     delete payload.reasoning_effort;
   }
+
+  // Qwen4 EXL3 requires its official sampling profile (top_k=20, top_p=0.95, temp=0.6-0.7)
+  // and breaks/loops on XML/JSON tool calls when frequency_penalty/presence_penalty are injected.
+  delete payload.frequency_penalty;
+  delete payload.presence_penalty;
+  payload.temperature = enableThinking ? 0.6 : 0.7;
+  payload.top_p = 0.95;
+  payload.top_k = 20;
+  payload.min_p = 0.0;
 
   // Request usage in streaming chunks when supported
   if (payload.stream) {

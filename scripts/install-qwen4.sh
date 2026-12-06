@@ -91,6 +91,7 @@ model:
   vision_offload: true
   reasoning: true
   reasoning_start_token: auto
+  use_generation_config: true
   autosplit_reserve: [128]
 EOF
 
