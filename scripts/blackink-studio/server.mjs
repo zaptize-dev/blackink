@@ -666,6 +666,7 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta, onS
   let usage = null;
   let finishReason = null;
   let loopDetected = false;
+  let lastToolProgressAt = 0;
 
   function hasRepetitionLoop(str) {
     if (str.length < 480) return false;
@@ -727,6 +728,8 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta, onS
           }
           if (Array.isArray(delta.tool_calls)) {
             if (!firstTokenAt) firstTokenAt = performance.now();
+            let activeToolName = '';
+            let activeArgChars = 0;
             for (const tc of delta.tool_calls) {
               const k = tc.index ?? 0;
               if (!toolCallsMap.has(k)) {
@@ -743,6 +746,19 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta, onS
                 entry.function.arguments += tc.function.arguments;
                 completionTokensApprox += Math.max(1, Math.ceil(tc.function.arguments.length / 4));
               }
+              activeToolName = entry.function.name || activeToolName;
+              activeArgChars = entry.function.arguments.length;
+            }
+            const now = performance.now();
+            if (now - lastToolProgressAt >= 150) {
+              lastToolProgressAt = now;
+              onDelta({
+                type: 'tool_progress',
+                name: activeToolName || 'ferramenta',
+                argChars: activeArgChars,
+                approxTokens: completionTokensApprox,
+                elapsedMs: now - firstTokenAt,
+              });
             }
           }
         }

@@ -923,18 +923,23 @@ async function sendPrompt(text) {
           $('chatMessages').appendChild(currentMsg);
           scrollChat();
         } else if (ev === 'delta') {
-          currentMsg.classList.remove('hidden');
-          if (data.type === 'reasoning') {
-            thinkingBody.parentElement.classList.remove('hidden');
-            rawReasoning += data.text;
-            thinkingSummary.textContent = `✦ Pensando (${(data.elapsedMs / 1000).toFixed(1)}s)`;
-          } else if (data.type === 'content') {
-            rawContent += data.text;
-          }
           const liveTps = (data.approxTokens / Math.max(0.1, data.elapsedMs / 1000)).toFixed(1);
           $('tpsPill').textContent = `${liveTps} tps`;
-          $('statusText').textContent = `Gerando ~${liveTps} tok/s`;
-          scheduleRender();
+          if (data.type === 'tool_progress') {
+            const kb = data.argChars ? ` · ${(data.argChars / 1024).toFixed(1)} KB` : '';
+            $('statusText').textContent = `Preparando ${data.name}${kb} (~${liveTps} tok/s)`;
+          } else {
+            currentMsg.classList.remove('hidden');
+            if (data.type === 'reasoning') {
+              thinkingBody.parentElement.classList.remove('hidden');
+              rawReasoning += data.text;
+              thinkingSummary.textContent = `✦ Pensando (${(data.elapsedMs / 1000).toFixed(1)}s)`;
+            } else if (data.type === 'content') {
+              rawContent += data.text;
+            }
+            $('statusText').textContent = `Gerando ~${liveTps} tok/s`;
+            scheduleRender();
+          }
         } else if (ev === 'turn_metrics') {
           if (currentMsg && !rawReasoning.trim() && !rawContent.trim()) currentMsg.remove();
           $('tpsPill').textContent = `${data.tps} tps`;
