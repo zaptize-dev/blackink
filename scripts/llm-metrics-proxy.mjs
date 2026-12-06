@@ -215,12 +215,26 @@ async function handleChatCompletions(req, res) {
 
   // Map BlackInk Studio reasoning_effort ("0.0" / "medium" / "high") cleanly for Qwen4 / TabbyAPI
   let enableThinking = true;
+  let thinkingBudget = 3072;
   if (payload.reasoning_effort !== undefined) {
     const eff = String(payload.reasoning_effort).toLowerCase();
     lastReasoningEffort = eff;
-    enableThinking = !(eff === '0' || eff === '0.0' || eff === 'none' || eff === 'off' || eff === 'false');
+    if (eff === '0' || eff === '0.0' || eff === 'none' || eff === 'off' || eff === 'false') {
+      enableThinking = false;
+      thinkingBudget = 0;
+    } else if (eff === 'high' || eff === 'deep' || eff === 'max') {
+      enableThinking = true;
+      thinkingBudget = 8192;
+    } else {
+      enableThinking = true;
+      thinkingBudget = 3072;
+    }
     payload.template_vars = { ...(payload.template_vars || {}), enable_thinking: enableThinking };
     delete payload.reasoning_effort;
+  }
+  if (enableThinking && thinkingBudget > 0) {
+    payload.reasoning_budget_tokens = thinkingBudget;
+    payload.reasoning_budget_message = '\nPlanning budget reached — stop thinking and immediately call the tool (e.g. write_file) or output the answer now.\n';
   }
 
   // Qwen4 EXL3 requires its official sampling profile (top_k=20, top_p=0.95, temp=0.6-0.7)

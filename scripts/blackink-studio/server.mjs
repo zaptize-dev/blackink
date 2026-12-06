@@ -462,6 +462,7 @@ function buildSystemPrompt(projectDir, includeFrontendSkill = false, includeDepl
     '- Vision capability (REAL pixel vision): you HAVE native image vision via the `view_image` tool! Call `view_image({ path: "..." })` or `view_image({ paths: ["...", "..."] })` (up to 4 images at once) to visually inspect generated images, comic/book pages (check speech-bubble text and art quality), or Playwright screenshots — NEVER claim you cannot see images.',
     '- Pre-installed tools (never reinstall): headless browser testing is at ~/.local/bin/pw-python (Playwright + Chromium; never install Playwright/Chrome). Also available: ~/.local/bin/blackink-deploy (one-command GitHub + Coolify deploy/update), ~/.local/bin/uv, node, npm, python3, jq, git, curl.',
     '- GitHub & Coolify deploy: ALWAYS use ~/.local/bin/blackink-deploy (`up`, `update -m "..."`, `status`) instead of manual Coolify API curl calls; include a clean Dockerfile and .gitignore inside the project folder.',
+    '- Concise thinking: keep your internal reasoning brief and focused on high-level decisions — NEVER draft full source code or long pseudocode inside thinking; write real code directly via `write_file`/`edit_file`.',
     '- Be concise and verify your work before reporting done.',
   ].join('\n');
   const parts = [base];
