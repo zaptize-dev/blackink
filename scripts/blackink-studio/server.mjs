@@ -620,7 +620,7 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta, onS
     temperature: 0.4,
     presence_penalty: 0.25,
     frequency_penalty: 0.15,
-    max_tokens: 32768,
+    max_tokens: getActiveContext() >= 131072 ? 65536 : 32768,
   });
 
   let resp;
@@ -1703,6 +1703,9 @@ server.on('upgrade', (req, socket) => {
     socket.destroy();
   }
 });
+
+server.requestTimeout = 0;
+server.headersTimeout = 0;
 
 server.listen(PORT, HOST, () => {
   console.log(`BlackInk Studio listening on http://${HOST}:${PORT} (workspace: ${WORKSPACE_ROOT}, llm: ${INGINE_URL})`);

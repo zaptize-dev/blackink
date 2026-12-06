@@ -213,35 +213,30 @@ async function handleChatCompletions(req, res) {
   // Normalize model id to the loaded TabbyAPI model
   payload.model = detectedModelId;
 
-  // Map BlackInk Studio reasoning_effort ("0.0" / "medium" / "high") cleanly for Qwen4 / TabbyAPI
-  let enableThinking = true;
-  let thinkingBudget = 3072;
+  // Map BlackInk Studio reasoning_effort ("0.0" / "medium" / "high") to Qwen4's NATIVE
+  // chat_template reasoning_effort levels ('off' | 'low' | 'high' | 'xhigh') — NO artificial token cutoff!
+  let qwenEffort = 'low';
   if (payload.reasoning_effort !== undefined) {
     const eff = String(payload.reasoning_effort).toLowerCase();
     lastReasoningEffort = eff;
     if (eff === '0' || eff === '0.0' || eff === 'none' || eff === 'off' || eff === 'false') {
-      enableThinking = false;
-      thinkingBudget = 0;
-    } else if (eff === 'high' || eff === 'deep' || eff === 'max') {
-      enableThinking = true;
-      thinkingBudget = 8192;
+      qwenEffort = 'off';
+    } else if (eff === 'xhigh' || eff === 'max') {
+      qwenEffort = 'xhigh';
+    } else if (eff === 'high' || eff === 'deep') {
+      qwenEffort = 'high';
     } else {
-      enableThinking = true;
-      thinkingBudget = 3072;
+      qwenEffort = 'low';
     }
-    payload.template_vars = { ...(payload.template_vars || {}), enable_thinking: enableThinking };
     delete payload.reasoning_effort;
   }
-  if (enableThinking && thinkingBudget > 0) {
-    payload.reasoning_budget_tokens = thinkingBudget;
-    payload.reasoning_budget_message = '\nPlanning budget reached — stop thinking and immediately call the tool (e.g. write_file) or output the answer now.\n';
-  }
+  payload.template_vars = { ...(payload.template_vars || {}), reasoning_effort: qwenEffort };
 
   // Qwen4 EXL3 requires its official sampling profile (top_k=20, top_p=0.95, temp=0.6-0.7)
   // and breaks/loops on XML/JSON tool calls when frequency_penalty/presence_penalty are injected.
   delete payload.frequency_penalty;
   delete payload.presence_penalty;
-  payload.temperature = enableThinking ? 0.6 : 0.7;
+  payload.temperature = qwenEffort === 'off' ? 0.7 : 0.6;
   payload.top_p = 0.95;
   payload.top_k = 20;
   payload.min_p = 0.0;
@@ -463,6 +458,9 @@ const server = http.createServer(async (req, res) => {
 
   return proxyPassthrough(req, res);
 });
+
+server.requestTimeout = 0;
+server.headersTimeout = 0;
 
 server.listen(LISTEN_PORT, LISTEN_HOST, () => {
   console.log(`[llm-metrics-proxy] listening on http://${LISTEN_HOST}:${LISTEN_PORT} -> ${UPSTREAM_URL} (model=${DEFAULT_MODEL_ID}, ctx=${MAX_MODEL_LEN})`);
