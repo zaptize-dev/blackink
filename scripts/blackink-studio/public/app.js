@@ -856,6 +856,7 @@ async function sendPrompt(text) {
   let rawContent = '';
   let dirtyRender = false;
   let rafScheduled = false;
+  let prepToolEl = null;
   const toolNodes = new Map();
 
   function scheduleRender() {
@@ -926,8 +927,19 @@ async function sendPrompt(text) {
           const liveTps = (data.approxTokens / Math.max(0.1, data.elapsedMs / 1000)).toFixed(1);
           $('tpsPill').textContent = `${liveTps} tps`;
           if (data.type === 'tool_progress') {
-            const kb = data.argChars ? ` · ${(data.argChars / 1024).toFixed(1)} KB` : '';
-            $('statusText').textContent = `Preparando ${data.name}${kb} (~${liveTps} tok/s)`;
+            const kb = data.argChars ? `${(data.argChars / 1024).toFixed(1)} KB` : '';
+            const hint = data.target ? ` ${data.target}` : '';
+            $('statusText').textContent = `Preparando ${data.name}${hint}${kb ? ` · ${kb}` : ''} (~${liveTps} tok/s)`;
+            if (!prepToolEl) {
+              prepToolEl = document.createElement('div');
+              prepToolEl.className = 'tool-card tool-prep';
+              prepToolEl.innerHTML = `<span class="session-running-dot"></span><span class="tool-name"></span><span class="tool-arg"></span><span class="tool-dur"></span>`;
+              $('chatMessages').appendChild(prepToolEl);
+              scrollChat();
+            }
+            prepToolEl.querySelector('.tool-name').textContent = `Preparando ${data.name}`;
+            prepToolEl.querySelector('.tool-arg').textContent = data.target || '';
+            prepToolEl.querySelector('.tool-dur').textContent = `${kb ? `${kb} · ` : ''}${liveTps} tok/s`;
           } else {
             currentMsg.classList.remove('hidden');
             if (data.type === 'reasoning') {
@@ -941,11 +953,13 @@ async function sendPrompt(text) {
             scheduleRender();
           }
         } else if (ev === 'turn_metrics') {
+          if (prepToolEl) { prepToolEl.remove(); prepToolEl = null; }
           if (currentMsg && !rawReasoning.trim() && !rawContent.trim()) currentMsg.remove();
           $('tpsPill').textContent = `${data.tps} tps`;
           $('ttftPill').textContent = `TTFT ${data.ttftMs}ms`;
           updateContextPill(data.promptTokens || 0);
         } else if (ev === 'tool_start') {
+          if (prepToolEl) { prepToolEl.remove(); prepToolEl = null; }
           $('statusText').textContent = `Executando ${data.name}...`;
           const nodes = appendToolCard(data.name, data.args, null);
           toolNodes.set(data.id, nodes);

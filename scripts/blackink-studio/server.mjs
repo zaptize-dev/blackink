@@ -752,9 +752,15 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta, onS
             const now = performance.now();
             if (now - lastToolProgressAt >= 150) {
               lastToolProgressAt = now;
+              let targetHint = '';
+              for (const entry of toolCallsMap.values()) {
+                const m = entry.function.arguments.match(/"(?:path|command|dir)"\s*:\s*"([^"\\]{1,80})/);
+                if (m) targetHint = m[1];
+              }
               onDelta({
                 type: 'tool_progress',
                 name: activeToolName || 'ferramenta',
+                target: targetHint,
                 argChars: activeArgChars,
                 approxTokens: completionTokensApprox,
                 elapsedMs: now - firstTokenAt,
