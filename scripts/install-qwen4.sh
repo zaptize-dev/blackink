@@ -48,6 +48,7 @@ PY_TAG="$("$VENV_PY" -c 'import sys; print(f"cp{sys.version_info.major}{sys.vers
 EXL3_WHEEL_URL="https://github.com/turboderp-org/exllamav3/releases/download/v${EXL3_VERSION}/exllamav3-${EXL3_VERSION}+cu128.torch2.10.0-${PY_TAG}-${PY_TAG}-linux_x86_64.whl"
 echo "Installing ExLlamaV3 wheel: ${EXL3_WHEEL_URL}"
 "$VENV_PIP" install --upgrade "$EXL3_WHEEL_URL"
+"$VENV_PY" "${ROOT}/scripts/patch-exl3-hyperconn.py"
 
 echo "=== [3/5] Installing TabbyAPI dependencies ==="
 "$VENV_PIP" install -e "$TABBY_DIR" --no-build-isolation
