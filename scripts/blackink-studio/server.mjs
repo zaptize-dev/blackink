@@ -680,16 +680,21 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta, onS
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
+      if (value) {
+        buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+      }
+      if (done && buf.length && !buf.endsWith('\n\n')) {
+        buf += '\n\n';
+      }
       let idx;
       while ((idx = buf.indexOf('\n\n')) !== -1) {
         const block = buf.slice(0, idx);
         buf = buf.slice(idx + 2);
-        for (const line of block.split('\n')) {
-          if (!line.startsWith('data: ')) continue;
-          const payload = line.slice(6).trim();
-          if (payload === '[DONE]') continue;
+        for (const rawLine of block.split('\n')) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
           let json;
           try { json = JSON.parse(payload); } catch { continue; }
           if (json.usage) usage = json.usage;
@@ -743,7 +748,7 @@ async function streamModelTurn({ messages, reasoningEffort, signal, onDelta, onS
         }
         if (loopDetected) break;
       }
-      if (loopDetected) break;
+      if (loopDetected || done) break;
     }
   } catch (err) {
     if (!loopDetected) throw err;
