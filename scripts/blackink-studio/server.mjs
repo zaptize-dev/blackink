@@ -64,10 +64,14 @@ const WORKSPACE_ROOT = path.resolve(process.env.STUDIO_WORKSPACE || process.env.
 const INGINE_URL = (process.env.INGINE_URL || 'http://127.0.0.1:8090').replace(/\/+$/, '');
 const CONFIG_MODEL = process.env.STUDIO_MODEL || STUDIO_CONFIG.model || 'inkling-2-mini-prime';
 let detectedModelName = '';
+let detectedModelContext = 0;
 function getActiveModel() {
-  return process.env.STUDIO_MODEL || detectedModelName || CONFIG_MODEL;
+  return detectedModelName || process.env.STUDIO_MODEL || CONFIG_MODEL;
 }
 const MODEL_CONTEXT = Number(process.env.STUDIO_CONTEXT || STUDIO_CONFIG.context || 106496);
+function getActiveContext() {
+  return detectedModelContext || MODEL_CONTEXT;
+}
 const DEFAULT_EFFORT = String(process.env.STUDIO_EFFORT || STUDIO_CONFIG.reasoning_effort || 'medium');
 const SESSIONS_DIR = path.join(WORKSPACE_ROOT, '.blackink-sessions');
 
@@ -1132,10 +1136,11 @@ const server = http.createServer(async (req, res) => {
         const r = await fetch(`${INGINE_URL}/health`, { signal: AbortSignal.timeout(2500) });
         llm = await r.json();
         if (llm?.model) detectedModelName = String(llm.model);
+        if (Number(llm?.context) > 0) detectedModelContext = Number(llm.context);
       } catch (e) {
         llm = { status: 'unreachable', error: e.message };
       }
-      return sendJson(res, 200, { status: 'ok', workspace: WORKSPACE_ROOT, model: getActiveModel(), context: MODEL_CONTEXT, llm });
+      return sendJson(res, 200, { status: 'ok', workspace: WORKSPACE_ROOT, model: getActiveModel(), context: getActiveContext(), llm });
     }
 
     if (p === '/api/projects' && req.method === 'GET') {

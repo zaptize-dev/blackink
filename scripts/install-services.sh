@@ -52,7 +52,8 @@ Environment=INGINE_CTX=${CTX_LEN}
 Environment=INGINE_MODEL_DIR=${MODEL_DIR}
 Environment=INGINE_ABLATION=
 Environment="INGINE_EXTRA_ARGS=--model-id ${MODEL_ID}"
-ExecStart=${ROOT}/scripts/ingine serve
+ExecStart=${ROOT}/scripts/start-llm.sh
+TimeoutStopSec=25
 Restart=always
 RestartSec=3
 
@@ -93,6 +94,10 @@ EOF
 
 $SUDO visudo -cf "$SUDOERS_TMP" >/dev/null
 $SUDO install -m 0440 "$SUDOERS_TMP" /etc/sudoers.d/blackink-ingine
+
+mkdir -p "${TARGET_HOME}/.local/bin"
+chmod +x "${ROOT}/scripts/start-llm.sh" "${ROOT}/scripts/switch-llm.sh" "${ROOT}/scripts/llm-metrics-proxy.mjs"
+ln -sf "${ROOT}/scripts/switch-llm.sh" "${TARGET_HOME}/.local/bin/blackink-llm"
 
 $SUDO systemctl daemon-reload
 $SUDO systemctl enable --now blackink-ingine.service blackink-studio.service
