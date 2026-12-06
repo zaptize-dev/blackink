@@ -152,19 +152,29 @@ setInterval(pollSysMetrics, 1000);
 
 async function pollUpstreamModel() {
   try {
-    const r = await fetch(`${UPSTREAM_URL}/v1/models`, { signal: AbortSignal.timeout(2000) });
-    if (!r.ok) {
-      upstreamReady = false;
-      return;
+    // TabbyAPI exposes the actively loaded model at GET /v1/model (singular)
+    const r = await fetch(`${UPSTREAM_URL}/v1/model`, { signal: AbortSignal.timeout(2000) });
+    if (r.ok) {
+      const j = await r.json();
+      if (j && j.id) {
+        detectedModelId = String(j.id);
+        upstreamReady = true;
+        return;
+      }
     }
-    const j = await r.json();
-    const list = Array.isArray(j?.data) ? j.data : [];
-    if (list.length > 0 && list[0]?.id) {
-      detectedModelId = String(list[0].id);
-      upstreamReady = true;
-    } else {
-      upstreamReady = false;
+    // Fallback for generic OpenAI-compatible servers
+    const r2 = await fetch(`${UPSTREAM_URL}/v1/models`, { signal: AbortSignal.timeout(2000) });
+    if (r2.ok) {
+      const j2 = await r2.json();
+      const list = Array.isArray(j2?.data) ? j2.data : [];
+      const exact = list.find((m) => m?.id === DEFAULT_MODEL_ID);
+      if (exact?.id) {
+        detectedModelId = String(exact.id);
+        upstreamReady = true;
+        return;
+      }
     }
+    upstreamReady = false;
   } catch {
     upstreamReady = false;
   }

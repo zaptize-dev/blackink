@@ -86,9 +86,9 @@ model:
   embed_stream_from_disk: false
   chunk_size: 2048
   output_chunking: true
-  max_batch_size: 2
+  max_batch_size: 1
   vision: true
-  vision_offload: false
+  vision_offload: true
   reasoning: true
   reasoning_start_token: auto
   autosplit_reserve: [128]
