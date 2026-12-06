@@ -48,6 +48,12 @@ def _find_ingine_serve() -> tuple[int, list[str], int] | None:
                     port = int(argv[idx + 1])
                     break
             return int(entry.name), argv, port
+    if _is_systemd_ingine_active():
+        mp = subprocess.run(
+            ["systemctl", "show", "-p", "MainPID", "--value", "blackink-ingine.service"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        return (int(mp) if mp.isdigit() else 0), ["systemctl", "start", "blackink-ingine.service"], 8090
     return None
 
 
@@ -85,22 +91,25 @@ def _stop_ingine_serve(pid: int, port: int, timeout_sec: float = 15.0) -> bool:
         )
         if res.returncode == 0:
             used_systemd = True
-    if not used_systemd:
+    if not used_systemd and pid > 0:
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
-        if not Path(f"/proc/{pid}").exists():
-            time.sleep(0.6)
+        proc_gone = (pid <= 0) or (not Path(f"/proc/{pid}").exists())
+        svc_gone = (not used_systemd) or (not _is_systemd_ingine_active())
+        if proc_gone and svc_gone:
+            time.sleep(1.0)
             return used_systemd
-        time.sleep(0.2)
-    try:
-        os.kill(pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    time.sleep(0.8)
+        time.sleep(0.25)
+    if pid > 0:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    time.sleep(1.0)
     return used_systemd
 
 
