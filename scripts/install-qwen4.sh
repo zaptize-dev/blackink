@@ -18,7 +18,7 @@ MODEL_DIR="${MODELS_DIR}/${MODEL_NAME}"
 CONF_DIR="${HOME}/.config/ingine"
 TABBY_CONFIG="${CONF_DIR}/tabby-qwen4.yml"
 EXL3_VERSION="${EXL3_VERSION:-1.7.0}"
-QWEN4_CTX="${QWEN4_MAX_CONTEXT:-131072}"
+QWEN4_CTX="${QWEN4_MAX_CONTEXT:-163840}"
 
 echo "=== [1/5] Preparing TabbyAPI directory (${TABBY_DIR}) ==="
 mkdir -p "$(dirname "$TABBY_DIR")" "$MODELS_DIR" "$CONF_DIR" "$HOME/.local/bin"
@@ -93,6 +93,11 @@ model:
   reasoning_start_token: auto
   use_generation_config: true
   autosplit_reserve: [128]
+
+draft_model:
+  draft_mode: mtp
+  draft_cache_mode: Q4
+  draft_num_tokens: 3
 EOF
 
 chmod +x "${ROOT}/scripts/start-llm.sh" "${ROOT}/scripts/switch-llm.sh" "${ROOT}/scripts/llm-metrics-proxy.mjs"

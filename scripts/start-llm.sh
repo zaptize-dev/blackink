@@ -12,7 +12,7 @@ CONF_FILE="${BLACKINK_LLM_CONF:-$HOME/.config/ingine/llm-backend.conf}"
 
 LLM_BACKEND="inkling"
 QWEN4_MODEL_NAME="Qwen4-35B-A3B-EXL3-16GB"
-QWEN4_MAX_CONTEXT="131072"
+QWEN4_MAX_CONTEXT="163840"
 TABBY_DIR="${HOME}/.local/share/blackink/tabbyAPI"
 TABBY_CONFIG="${HOME}/.config/ingine/tabby-qwen4.yml"
 

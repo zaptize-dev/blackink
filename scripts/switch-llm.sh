@@ -42,7 +42,7 @@ case "$cmd" in
     cat > "$CONF_FILE" <<EOF
 LLM_BACKEND=${cmd}
 QWEN4_MODEL_NAME=Qwen4-35B-A3B-EXL3-16GB
-QWEN4_MAX_CONTEXT=131072
+QWEN4_MAX_CONTEXT=163840
 EOF
     chmod 600 "$CONF_FILE"
     echo "Switched LLM_BACKEND=${cmd}. Restarting blackink-ingine.service..."
